@@ -45,6 +45,8 @@ interface ScanRow {
   loc: LocationCode;
   model: string;
   color: string;
+  type: string;
+  status: string;
   wh: string;
   lot: string;
   rem: string;
@@ -89,7 +91,12 @@ interface RefMeta {
 interface UnitCatalog {
   models: string[];
   colors: string[];
+  types: string[];
+  statuses: string[];
 }
+
+const MAX_FIELD_LENGTH = 120;
+const MAX_CATALOG_ITEMS = 500;
 
 export interface ApiResult {
   status: number;
@@ -387,18 +394,85 @@ async function writeConfig(client: SupabaseClient, key: string, value: unknown):
   if (error) throw error;
 }
 
+function validateOptionalString(
+  v: unknown,
+  maxLen: number,
+  label: string,
+): { ok: true; value: string } | { ok: false; message: string } {
+  if (v === undefined || v === null) return { ok: true, value: '' };
+  if (typeof v !== 'string') {
+    return { ok: false, message: `${label} must be a string.` };
+  }
+  const trimmed = v.trim();
+  if (trimmed.length > maxLen) {
+    return { ok: false, message: `${label} must be at most ${maxLen} characters.` };
+  }
+  return { ok: true, value: trimmed };
+}
+
 function normalizeCatalog(raw: unknown): UnitCatalog {
-  const obj = (raw ?? {}) as { models?: unknown; colors?: unknown };
+  const obj = (raw ?? {}) as { models?: unknown; colors?: unknown; types?: unknown; statuses?: unknown };
   const clean = (arr: unknown): string[] => {
     if (!Array.isArray(arr)) return [];
     const seen = new Map<string, string>();
     for (const item of arr) {
-      const s = str(item, 120);
-      if (s && !seen.has(s.toLowerCase())) seen.set(s.toLowerCase(), s);
+      if (typeof item !== 'string') continue;
+      const s = item.trim().slice(0, MAX_FIELD_LENGTH);
+      if (s && !seen.has(s.toLowerCase())) {
+        seen.set(s.toLowerCase(), s);
+        if (seen.size >= MAX_CATALOG_ITEMS) break;
+      }
     }
     return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
   };
-  return { models: clean(obj.models), colors: clean(obj.colors) };
+  return {
+    models: clean(obj.models),
+    colors: clean(obj.colors),
+    types: clean(obj.types),
+    statuses: clean(obj.statuses),
+  };
+}
+
+function validateCatalogInput(
+  raw: unknown,
+): { ok: true; catalog: UnitCatalog } | { ok: false; message: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'Catalog payload must be an object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const keys: Array<keyof UnitCatalog> = ['models', 'colors', 'types', 'statuses'];
+  const result: UnitCatalog = { models: [], colors: [], types: [], statuses: [] };
+
+  for (const key of keys) {
+    const val = obj[key];
+    if (val === undefined || val === null) {
+      result[key] = [];
+      continue;
+    }
+    if (!Array.isArray(val)) {
+      return { ok: false, message: `Catalog ${key} must be an array of strings.` };
+    }
+    const seen = new Map<string, string>();
+    for (const item of val) {
+      if (typeof item !== 'string') {
+        return { ok: false, message: `All catalog ${key} entries must be strings.` };
+      }
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      if (trimmed.length > MAX_FIELD_LENGTH) {
+        return { ok: false, message: `Catalog ${key} entries must be at most ${MAX_FIELD_LENGTH} characters.` };
+      }
+      if (!seen.has(trimmed.toLowerCase())) {
+        seen.set(trimmed.toLowerCase(), trimmed);
+        if (seen.size > MAX_CATALOG_ITEMS) {
+          return { ok: false, message: `Catalog ${key} cannot exceed ${MAX_CATALOG_ITEMS} items.` };
+        }
+      }
+    }
+    result[key] = Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }
+
+  return { ok: true, catalog: result };
 }
 
 async function requireActiveUser(
@@ -666,7 +740,7 @@ export async function handleApiRequest(
         client.from('vin_logs').select('*').order('at', { ascending: false }).limit(500),
         readConfig<StoredUser[]>(client, 'users', []),
         readConfig<Partial<Record<LocationCode, RefMeta>>>(client, 'ref_meta', {}),
-        readConfig<UnitCatalog>(client, 'catalog', { models: [], colors: [] }),
+        readConfig<UnitCatalog>(client, 'catalog', { models: [], colors: [], types: [], statuses: [] }),
       ]);
 
       if (scansRes.error) throw scansRes.error;
@@ -679,6 +753,8 @@ export async function handleApiRequest(
         loc: row.loc,
         model: row.model ?? '',
         color: row.color ?? '',
+        type: row.type ?? '',
+        status: row.status ?? '',
         wh: row.wh ?? '',
         lot: row.lot ?? '',
         rem: row.rem ?? '',
@@ -760,16 +836,26 @@ export async function handleApiRequest(
         const r = (item ?? {}) as Record<string, unknown>;
         const id = normVin(r.id);
         if (!id || id.length < 5 || !isLocation(r.loc) || seenScans.has(id)) continue;
+        const typeCheck = validateOptionalString(r.type, MAX_FIELD_LENGTH, 'Type');
+        if (!typeCheck.ok) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: typeCheck.message } };
+        }
+        const statusCheck = validateOptionalString(r.status, MAX_FIELD_LENGTH, 'Status');
+        if (!statusCheck.ok) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
+        }
         seenScans.add(id);
         scans.push({
           id,
           loc: r.loc,
-          model: str(r.model, 120),
-          color: str(r.color, 120),
-          wh: str(r.wh, 120),
-          lot: str(r.lot, 120),
+          model: str(r.model, MAX_FIELD_LENGTH),
+          color: str(r.color, MAX_FIELD_LENGTH),
+          type: typeCheck.value,
+          status: statusCheck.value,
+          wh: str(r.wh, MAX_FIELD_LENGTH),
+          lot: str(r.lot, MAX_FIELD_LENGTH),
           rem: str(r.rem, 500),
-          scanned_by: str(r.by, 120) || 'Operator',
+          scanned_by: str(r.by, MAX_FIELD_LENGTH) || 'Operator',
           at: num(r.at),
           sync: isSyncStatus(r.sync) ? r.sync : 'synced',
         });
@@ -883,7 +969,18 @@ export async function handleApiRequest(
       const refMeta =
         rawSettings.refs && typeof rawSettings.refs === 'object' ? rawSettings.refs : {};
       await writeConfig(client, 'ref_meta', refMeta);
-      await writeConfig(client, 'catalog', normalizeCatalog(rawSettings.catalog));
+      const catalogToSave =
+        rawSettings.catalog === undefined
+          ? { models: [], colors: [], types: [], statuses: [] }
+          : validateCatalogInput(rawSettings.catalog);
+      if ('ok' in catalogToSave && !catalogToSave.ok) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: catalogToSave.message } };
+      }
+      await writeConfig(
+        client,
+        'catalog',
+        'catalog' in catalogToSave ? catalogToSave.catalog : catalogToSave,
+      );
 
       return {
         status: 200,
@@ -924,13 +1021,24 @@ export async function handleApiRequest(
         return { status: 403, body: { ok: false, code: 'forbidden', message: 'You can only scan for your assigned location.' } };
       }
 
+      const typeCheck = validateOptionalString(r.type, MAX_FIELD_LENGTH, 'Type');
+      if (!typeCheck.ok) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: typeCheck.message } };
+      }
+      const statusCheck = validateOptionalString(r.status, MAX_FIELD_LENGTH, 'Status');
+      if (!statusCheck.ok) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
+      }
+
       const row: ScanRow = {
         id,
         loc: r.loc,
-        model: str(r.model, 120),
-        color: str(r.color, 120),
-        wh: str(r.wh, 120),
-        lot: str(r.lot, 120),
+        model: str(r.model, MAX_FIELD_LENGTH),
+        color: str(r.color, MAX_FIELD_LENGTH),
+        type: typeCheck.value,
+        status: statusCheck.value,
+        wh: str(r.wh, MAX_FIELD_LENGTH),
+        lot: str(r.lot, MAX_FIELD_LENGTH),
         rem: str(r.rem, 500),
         scanned_by: auth.user.name,
         at: num(r.at),
@@ -981,11 +1089,35 @@ export async function handleApiRequest(
         const auth = await requireAdmin(client, authHeader);
         if ('result' in auth) return auth.result;
 
-        const sync = (body as { sync?: unknown } | null)?.sync;
-        if (!vin || !isSyncStatus(sync)) {
-          return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN and sync status required.' } };
+        const patch = (body ?? {}) as { sync?: unknown; type?: unknown; status?: unknown };
+        if (!vin) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN required.' } };
         }
-        const { error } = await client.from('vin_scans').update({ sync }).eq('id', vin);
+        const updateData: Partial<Pick<ScanRow, 'sync' | 'type' | 'status'>> = {};
+        if (patch.sync !== undefined) {
+          if (!isSyncStatus(patch.sync)) {
+            return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid sync status required.' } };
+          }
+          updateData.sync = patch.sync;
+        }
+        if (patch.type !== undefined) {
+          const typeCheck = validateOptionalString(patch.type, MAX_FIELD_LENGTH, 'Type');
+          if (!typeCheck.ok) {
+            return { status: 400, body: { ok: false, code: 'invalid', message: typeCheck.message } };
+          }
+          updateData.type = typeCheck.value;
+        }
+        if (patch.status !== undefined) {
+          const statusCheck = validateOptionalString(patch.status, MAX_FIELD_LENGTH, 'Status');
+          if (!statusCheck.ok) {
+            return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
+          }
+          updateData.status = statusCheck.value;
+        }
+        if (Object.keys(updateData).length === 0) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid update field required.' } };
+        }
+        const { error } = await client.from('vin_scans').update(updateData).eq('id', vin);
         if (error) throw error;
         return { status: 200, body: { ok: true } };
       } catch (err) {
@@ -1196,9 +1328,12 @@ export async function handleApiRequest(
       const auth = await requireAdmin(client, authHeader);
       if ('result' in auth) return auth.result;
 
-      const catalog = normalizeCatalog(body);
-      await writeConfig(client, 'catalog', catalog);
-      return { status: 200, body: { ok: true, catalog } };
+      const validated = validateCatalogInput(body);
+      if (!validated.ok) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: validated.message } };
+      }
+      await writeConfig(client, 'catalog', validated.catalog);
+      return { status: 200, body: { ok: true, catalog: validated.catalog } };
     } catch (err) {
       return clientError('PUT /catalog', err);
     }

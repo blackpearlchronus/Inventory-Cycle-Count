@@ -87,6 +87,8 @@ export function DashboardView({
   );
 
   const byModel = useMemo(() => groupCount(scopedScans, (s) => s.model), [scopedScans]);
+  const byType = useMemo(() => groupCount(scopedScans, (s) => s.type), [scopedScans]);
+  const byStatus = useMemo(() => groupCount(scopedScans, (s) => s.status), [scopedScans]);
   const byLocation = useMemo(() => groupCount(scopedScans, (s) => s.loc), [scopedScans]);
   const byWarehouse = useMemo(() => groupCount(scopedScans, (s) => s.wh), [scopedScans]);
   const dailyData = useMemo(() => groupDailyCountsByLocation(scopedScans), [scopedScans]);
@@ -436,6 +438,21 @@ export function DashboardView({
             By warehouse
           </h2>
           <HorizontalBarList items={byWarehouse} />
+        </section>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <section className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-4">
+            By type
+          </h2>
+          <HorizontalBarList items={byType} />
+        </section>
+        <section className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-4">
+            By status
+          </h2>
+          <HorizontalBarList items={byStatus} />
         </section>
       </div>
 

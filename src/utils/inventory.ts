@@ -108,6 +108,8 @@ export function exportScansToXlsx(rows: ScanRecord[], label = 'cycle-count'): st
       'VIN Number': r.id,
       Model: r.model,
       Color: r.color,
+      Type: r.type ?? '',
+      Status: r.status ?? '',
       Location: r.loc,
       Warehouse: r.wh,
       'Lot Number': r.lot,
@@ -122,6 +124,61 @@ export function exportScansToXlsx(rows: ScanRecord[], label = 'cycle-count'): st
   XLSX.utils.book_append_sheet(wb, ws, 'Scanned');
   const filename = `${label}-${new Date().toISOString().slice(0, 10)}.xlsx`;
   XLSX.writeFile(wb, filename);
+  return filename;
+}
+
+function escapeCsvCell(value: string): string {
+  const s = value ?? '';
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function exportScansToCsv(rows: ScanRecord[], label = 'cycle-count'): string {
+  const headers = [
+    'VIN Number',
+    'Model',
+    'Color',
+    'Type',
+    'Status',
+    'Location',
+    'Warehouse',
+    'Lot Number',
+    'Remarks',
+    'Scanned By',
+    'Date Scanned',
+    'Sync Status',
+  ];
+  const lines = [headers.join(',')];
+  for (const r of [...rows].sort((a, b) => a.at - b.at)) {
+    lines.push(
+      [
+        r.id,
+        r.model,
+        r.color,
+        r.type ?? '',
+        r.status ?? '',
+        r.loc,
+        r.wh,
+        r.lot,
+        r.rem,
+        r.by,
+        new Date(r.at).toLocaleString(),
+        r.sync,
+      ]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const filename = `${label}-${new Date().toISOString().slice(0, 10)}.csv`;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
   return filename;
 }
 
@@ -259,21 +316,21 @@ export function createSampleDataset(): Pick<InventoryState, 'scans' | 'refs' | '
   const refs: RefRecord[] = refSpecs.map(([id, model, color, loc]) => ({ id, model, color, loc }));
 
   const scans: ScanRecord[] = [
-    { id: 'MHFBB8CD0R0104201', model: 'Fortuner 2.8 LTD', color: 'Platinum White', wh: 'WH-A1', lot: 'LOT-04', rem: 'Clear inspection', by: 'John Manzano', at: now - 3 * day + 3600000, sync: 'synced', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104202', model: 'Fortuner 2.8 LTD', color: 'Attitude Black', wh: 'WH-A1', lot: 'LOT-04', rem: '', by: 'John Manzano', at: now - 3 * day + 5400000, sync: 'synced', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104203', model: 'Hilux Conquest', color: 'Emotional Red', wh: 'WH-A2', lot: 'LOT-07', rem: 'Minor dust on hood', by: 'Maria Santos', at: now - 2 * day + 7200000, sync: 'synced', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104205', model: 'Innova Zenix', color: 'Silver Metallic', wh: 'WH-A2', lot: 'LOT-09', rem: '', by: 'Maria Santos', at: now - 2 * day + 10800000, sync: 'pending', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104206', model: 'Raize 1.0 Turbo', color: 'Yellow SE', wh: 'WH-A3', lot: 'LOT-02', rem: '', by: 'Maria Santos', at: now - 1 * day + 3600000, sync: 'pending', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104201', model: 'Fortuner 2.8 LTD', color: 'Platinum White', type: 'SUV', status: 'Good', wh: 'WH-A1', lot: 'LOT-04', rem: 'Clear inspection', by: 'John Manzano', at: now - 3 * day + 3600000, sync: 'synced', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104202', model: 'Fortuner 2.8 LTD', color: 'Attitude Black', type: 'SUV', status: 'Good', wh: 'WH-A1', lot: 'LOT-04', rem: '', by: 'John Manzano', at: now - 3 * day + 5400000, sync: 'synced', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104203', model: 'Hilux Conquest', color: 'Emotional Red', type: 'Pickup', status: 'For Inspection', wh: 'WH-A2', lot: 'LOT-07', rem: 'Minor dust on hood', by: 'Maria Santos', at: now - 2 * day + 7200000, sync: 'synced', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104205', model: 'Innova Zenix', color: 'Silver Metallic', type: 'MPV', status: 'Good', wh: 'WH-A2', lot: 'LOT-09', rem: '', by: 'Maria Santos', at: now - 2 * day + 10800000, sync: 'pending', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104206', model: 'Raize 1.0 Turbo', color: 'Yellow SE', type: 'Crossover', status: 'Good', wh: 'WH-A3', lot: 'LOT-02', rem: '', by: 'Maria Santos', at: now - 1 * day + 3600000, sync: 'pending', loc: 'ALABANG' },
     // Unmatched scanned record
-    { id: 'MHFBB8CD0R0199901', model: 'Hilux Conquest', color: 'Pearl White', wh: 'WH-A1', lot: 'LOT-12', rem: 'Unit transferred from depot', by: 'John Manzano', at: now - 1 * day + 7200000, sync: 'failed', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104208', model: 'Vios 1.3 XLE', color: 'Jade Metallic', wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 2 * day + 4500000, sync: 'synced', loc: 'CDO' },
-    { id: 'MHFBB8CD0R0104209', model: 'Hilux G 4x4', color: 'Freedom White', wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 1 * day + 9000000, sync: 'pending', loc: 'CDO' },
-    { id: 'MHFBB8CD0R0104210', model: 'Fortuner 2.4 G', color: 'Gray Metallic', wh: 'CDO-BAY2', lot: 'LOT-03', rem: '', by: 'Carlos Reyes', at: now - 14400000, sync: 'pending', loc: 'CDO' },
-    { id: 'MHFBB8CD0R0104212', model: 'Avanza 1.5 G', color: 'Dark Red Mica', wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 10800000, sync: 'synced', loc: 'CEBU' },
-    { id: 'MHFBB8CD0R0104213', model: 'Innova 2.8 E', color: 'Blackish Red', wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 7200000, sync: 'pending', loc: 'CEBU' },
-    { id: 'MHFBB8CD0R0104215', model: 'Rush 1.5 GRS', color: 'Pearl White', wh: 'DVO-NORTH', lot: 'LOT-02', rem: '', by: 'John Manzano', at: now - 3600000, sync: 'pending', loc: 'DAVAO' },
+    { id: 'MHFBB8CD0R0199901', model: 'Hilux Conquest', color: 'Pearl White', type: 'Pickup', status: 'In Transit', wh: 'WH-A1', lot: 'LOT-12', rem: 'Unit transferred from depot', by: 'John Manzano', at: now - 1 * day + 7200000, sync: 'failed', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104208', model: 'Vios 1.3 XLE', color: 'Jade Metallic', type: 'Sedan', status: 'Good', wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 2 * day + 4500000, sync: 'synced', loc: 'CDO' },
+    { id: 'MHFBB8CD0R0104209', model: 'Hilux G 4x4', color: 'Freedom White', type: 'Pickup', status: 'Good', wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 1 * day + 9000000, sync: 'pending', loc: 'CDO' },
+    { id: 'MHFBB8CD0R0104210', model: 'Fortuner 2.4 G', color: 'Gray Metallic', type: 'SUV', status: 'Good', wh: 'CDO-BAY2', lot: 'LOT-03', rem: '', by: 'Carlos Reyes', at: now - 14400000, sync: 'pending', loc: 'CDO' },
+    { id: 'MHFBB8CD0R0104212', model: 'Avanza 1.5 G', color: 'Dark Red Mica', type: 'MPV', status: 'Good', wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 10800000, sync: 'synced', loc: 'CEBU' },
+    { id: 'MHFBB8CD0R0104213', model: 'Innova 2.8 E', color: 'Blackish Red', type: 'MPV', status: 'Good', wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 7200000, sync: 'pending', loc: 'CEBU' },
+    { id: 'MHFBB8CD0R0104215', model: 'Rush 1.5 GRS', color: 'Pearl White', type: 'SUV', status: 'Good', wh: 'DVO-NORTH', lot: 'LOT-02', rem: '', by: 'John Manzano', at: now - 3600000, sync: 'pending', loc: 'DAVAO' },
     // Unmatched in DAVAO
-    { id: 'MHFBB8CD0R0199902', model: 'Fortuner LTD', color: 'Silver Metallic', wh: 'DVO-NORTH', lot: 'LOT-08', rem: 'Pending manifest', by: 'John Manzano', at: now - 1800000, sync: 'failed', loc: 'DAVAO' },
+    { id: 'MHFBB8CD0R0199902', model: 'Fortuner LTD', color: 'Silver Metallic', type: 'SUV', status: 'Hold', wh: 'DVO-NORTH', lot: 'LOT-08', rem: 'Pending manifest', by: 'John Manzano', at: now - 1800000, sync: 'failed', loc: 'DAVAO' },
   ];
 
   const dups: DuplicateAttempt[] = [
@@ -302,6 +359,8 @@ export function createSampleDataset(): Pick<InventoryState, 'scans' | 'refs' | '
     catalog: {
       models: Array.from(new Set([...scans.map((s) => s.model), ...refs.map((r) => r.model)].filter(Boolean))).sort(),
       colors: Array.from(new Set([...scans.map((s) => s.color), ...refs.map((r) => r.color)].filter(Boolean))).sort(),
+      types: Array.from(new Set(scans.map((s) => s.type).filter(Boolean))).sort(),
+      statuses: Array.from(new Set(scans.map((s) => s.status).filter(Boolean))).sort(),
     },
   };
 

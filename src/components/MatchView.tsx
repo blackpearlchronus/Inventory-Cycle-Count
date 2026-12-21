@@ -232,7 +232,7 @@ export function MatchView({
       stats.unmatchedScanned
         .map((vin) => scanMap.get(vin))
         .filter((s): s is ScanRecord => Boolean(s))
-        .filter((s) => !q || `${s.id} ${s.model} ${s.color} ${s.wh} ${s.loc} ${s.by}`.toLowerCase().includes(q)),
+        .filter((s) => !q || `${s.id} ${s.model} ${s.color} ${s.type} ${s.status} ${s.wh} ${s.loc} ${s.by}`.toLowerCase().includes(q)),
     [stats.unmatchedScanned, scanMap, q],
   );
 
@@ -241,7 +241,7 @@ export function MatchView({
       stats.matched
         .map((vin) => scanMap.get(vin))
         .filter((s): s is ScanRecord => Boolean(s))
-        .filter((s) => !q || `${s.id} ${s.model} ${s.color} ${s.wh} ${s.loc} ${s.by}`.toLowerCase().includes(q)),
+        .filter((s) => !q || `${s.id} ${s.model} ${s.color} ${s.type} ${s.status} ${s.wh} ${s.loc} ${s.by}`.toLowerCase().includes(q)),
     [stats.matched, scanMap, q],
   );
 
@@ -266,6 +266,8 @@ export function MatchView({
           VIN: r.id,
           Model: r.model,
           Color: r.color,
+          Type: r.type ?? '',
+          Status: r.status ?? '',
           Warehouse: r.wh,
           Lot: r.lot,
           Location: r.loc,
@@ -281,6 +283,8 @@ export function MatchView({
           VIN: r.id,
           Model: r.model,
           Color: r.color,
+          Type: r.type ?? '',
+          Status: r.status ?? '',
           Warehouse: r.wh,
           Location: r.loc,
           'Scanned By': r.by,
@@ -712,6 +716,8 @@ export function MatchView({
                   <th className="py-2.5 px-6 whitespace-nowrap">VIN</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Model</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Color</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Type</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Warehouse</th>
                   <th className="py-2.5 px-4 whitespace-nowrap">Location</th>
                   <th className="py-2.5 px-6 whitespace-nowrap text-right">Scanned by</th>
@@ -720,7 +726,7 @@ export function MatchView({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                 {(activeBucket === 'unmatched' ? unmatchedRows : matchedRows).length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                    <td colSpan={8} className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
                       Nothing to display in this category.
                     </td>
                   </tr>
@@ -732,6 +738,8 @@ export function MatchView({
                       </td>
                       <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 whitespace-nowrap">{s.model || '—'}</td>
                       <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.color || '—'}</td>
+                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.type || '—'}</td>
+                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.status || '—'}</td>
                       <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.wh || '—'}</td>
                       <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.loc}</td>
                       <td className="py-2.5 px-6 text-slate-600 dark:text-slate-400 whitespace-nowrap text-right">{s.by}</td>

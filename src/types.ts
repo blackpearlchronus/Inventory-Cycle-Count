@@ -30,6 +30,8 @@ export interface ScanRecord {
   id: string; // normalized VIN
   model: string;
   color: string;
+  type: string;
+  status: string;
   wh: string;
   lot: string;
   rem: string;
@@ -94,9 +96,13 @@ export interface RefMeta {
   uniqueCount: number;
 }
 
+export type CatalogKind = 'models' | 'colors' | 'types' | 'statuses';
+
 export interface UnitCatalog {
   models: string[];
   colors: string[];
+  types: string[];
+  statuses: string[];
 }
 
 export interface AppSettings {
@@ -127,6 +133,8 @@ export interface StickyScanFields {
   loc: LocationCode | '';
   model: string;
   color: string;
+  type: string;
+  status: string;
   wh: string;
   lot: string;
 }

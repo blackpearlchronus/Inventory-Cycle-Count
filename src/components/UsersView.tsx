@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   ActivityLog,
+  CatalogKind,
   LocationCode,
   SupabaseStatus,
   UnitCatalog,
@@ -44,9 +45,9 @@ interface UsersViewProps {
   ) => void;
   onDeleteUser: (id: string) => void;
   onSwitchUser: (id: string) => void;
-  onAddCatalogItems: (kind: 'models' | 'colors', rawInput: string) => number;
-  onRemoveCatalogItem: (kind: 'models' | 'colors', value: string) => void;
-  onImportCatalogFromData: () => { models: number; colors: number };
+  onAddCatalogItems: (kind: CatalogKind, rawInput: string) => number;
+  onRemoveCatalogItem: (kind: CatalogKind, value: string) => void;
+  onImportCatalogFromData: () => { models: number; colors: number; types: number; statuses: number };
   onExportBackup: () => void;
   onImportBackup: (file: File) => Promise<{ ok: true } | { ok: false; message: string }>;
   onLoadSampleData: () => void;
@@ -89,8 +90,12 @@ export function UsersView({
   const [loc, setLoc] = useState<LocationCode | ''>('');
   const [createMsg, setCreateMsg] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
 
-  const [modelInput, setModelInput] = useState('');
-  const [colorInput, setColorInput] = useState('');
+  const [catalogInputs, setCatalogInputs] = useState<Record<CatalogKind, string>>({
+    models: '',
+    colors: '',
+    types: '',
+    statuses: '',
+  });
   const [catalogMsg, setCatalogMsg] = useState('');
 
   const [editingPwUserId, setEditingPwUserId] = useState<string | null>(null);
@@ -457,20 +462,21 @@ export function UsersView({
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Unit models & colors catalog
+              Unit catalog (Models, Colors, Types, Status)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Used as the dropdown options for Model and Color on the Scanning tab. You can enter one value or comma-separated lists.
+              Used as dropdown options on the Scanning tab. Add one entry or paste several separated by commas or new lines. Duplicates are ignored case-insensitively.
             </p>
           </div>
           <button
             type="button"
             onClick={() => {
               const added = onImportCatalogFromData();
+              const total = added.models + added.colors + added.types + added.statuses;
               setCatalogMsg(
-                added.models === 0 && added.colors === 0
-                  ? 'No new models or colors found in existing scans or references.'
-                  : `Imported ${added.models} new model(s) and ${added.colors} new color(s) from records.`,
+                total === 0
+                  ? 'No new models, colors, types, or status values found in existing records.'
+                  : `Imported ${added.models} model(s), ${added.colors} color(s), ${added.types} type(s), and ${added.statuses} status value(s) from records.`,
               );
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
@@ -480,126 +486,120 @@ export function UsersView({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800">
-          {/* Models column */}
-          <div className="p-6 space-y-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const count = onAddCatalogItems('models', modelInput);
-                if (count > 0) {
-                  setModelInput('');
-                  setCatalogMsg(`Added ${count} model${count === 1 ? '' : 's'}.`);
-                } else if (modelInput.trim()) {
-                  setCatalogMsg('Model already exists in the catalog.');
-                }
-              }}
-              className="space-y-2"
-            >
-              <label htmlFor="cat-model" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                Models ({catalog.models.length})
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="cat-model"
-                  type="text"
-                  value={modelInput}
-                  onChange={(e) => setModelInput(e.target.value)}
-                  placeholder="e.g. Fortuner 2.8 LTD, Hilux Conquest"
-                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white whitespace-nowrap"
+        <div className="grid grid-cols-1 md:grid-cols-2">
+          {(
+            [
+              {
+                kind: 'models' as CatalogKind,
+                inputId: 'cat-model',
+                title: 'Models',
+                singular: 'model',
+                plural: 'models',
+                placeholder: 'e.g. Fortuner 2.8 LTD, Hilux Conquest',
+                emptyText: 'No models added yet. Scanning allows free text until you add models here.',
+                borderClass: 'border-b border-slate-200 dark:border-slate-800 md:border-r',
+              },
+              {
+                kind: 'colors' as CatalogKind,
+                inputId: 'cat-color',
+                title: 'Colors',
+                singular: 'color',
+                plural: 'colors',
+                placeholder: 'e.g. Pearl White, Attitude Black',
+                emptyText: 'No colors added yet. Scanning allows free text until you add colors here.',
+                borderClass: 'border-b border-slate-200 dark:border-slate-800',
+              },
+              {
+                kind: 'types' as CatalogKind,
+                inputId: 'cat-type',
+                title: 'Types',
+                singular: 'type',
+                plural: 'types',
+                placeholder: 'e.g. SUV, Pickup, MPV, Sedan',
+                emptyText: 'No types added yet. Scanning allows free text until you add types here.',
+                borderClass: 'border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800',
+              },
+              {
+                kind: 'statuses' as CatalogKind,
+                inputId: 'cat-status',
+                title: 'Status',
+                singular: 'status',
+                plural: 'status values',
+                placeholder: 'e.g. Good, For Inspection, Hold, Damaged',
+                emptyText: 'No status values added yet. Scanning allows free text until you add status values here.',
+                borderClass: '',
+              },
+            ]
+          ).map((cfg) => {
+            const items = catalog[cfg.kind] ?? [];
+            const value = catalogInputs[cfg.kind];
+            return (
+              <div key={cfg.kind} className={`p-6 space-y-4 ${cfg.borderClass}`}>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const count = onAddCatalogItems(cfg.kind, value);
+                    if (count > 0) {
+                      setCatalogInputs((prev) => ({ ...prev, [cfg.kind]: '' }));
+                      setCatalogMsg(`Added ${count} ${count === 1 ? cfg.singular : cfg.plural}.`);
+                    } else if (value.trim()) {
+                      setCatalogMsg(`No new ${cfg.plural} added (duplicates ignored).`);
+                    }
+                  }}
+                  className="space-y-2"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </form>
-
-            <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-56 overflow-y-auto">
-              {catalog.models.length === 0 ? (
-                <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
-                  No models added yet. Scanning allows free text until you add models here.
-                </p>
-              ) : (
-                catalog.models.map((item) => (
-                  <div key={item} className="flex items-center justify-between py-2 text-sm">
-                    <span className="text-slate-800 dark:text-slate-200 truncate">{item}</span>
+                  <label htmlFor={cfg.inputId} className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    {cfg.title} ({items.length})
+                  </label>
+                  <div className="flex items-start gap-2">
+                    <textarea
+                      id={cfg.inputId}
+                      rows={2}
+                      value={value}
+                      onChange={(e) => setCatalogInputs((prev) => ({ ...prev, [cfg.kind]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                          e.preventDefault();
+                          e.currentTarget.form?.requestSubmit();
+                        }
+                      }}
+                      placeholder={cfg.placeholder}
+                      className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 resize-y min-h-[40px]"
+                    />
                     <button
-                      type="button"
-                      onClick={() => onRemoveCatalogItem('models', item)}
-                      aria-label={`Remove model ${item}`}
-                      className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                      type="submit"
+                      className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white whitespace-nowrap shrink-0"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add</span>
                     </button>
                   </div>
-                ))
-              )}
-            </div>
-          </div>
+                </form>
 
-          {/* Colors column */}
-          <div className="p-6 space-y-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const count = onAddCatalogItems('colors', colorInput);
-                if (count > 0) {
-                  setColorInput('');
-                  setCatalogMsg(`Added ${count} color${count === 1 ? '' : 's'}.`);
-                } else if (colorInput.trim()) {
-                  setCatalogMsg('Color already exists in the catalog.');
-                }
-              }}
-              className="space-y-2"
-            >
-              <label htmlFor="cat-color" className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                Colors ({catalog.colors.length})
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="cat-color"
-                  type="text"
-                  value={colorInput}
-                  onChange={(e) => setColorInput(e.target.value)}
-                  placeholder="e.g. Pearl White, Attitude Black"
-                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-56 overflow-y-auto">
+                  {items.length === 0 ? (
+                    <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
+                      {cfg.emptyText}
+                    </p>
+                  ) : (
+                    items.map((item) => (
+                      <div key={item} className="flex items-center justify-between py-2 text-sm">
+                        <span className="text-slate-800 dark:text-slate-200 truncate">{item}</span>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveCatalogItem(cfg.kind, item)}
+                          aria-label={`Remove ${cfg.singular} ${item}`}
+                          className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-            </form>
-
-            <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-56 overflow-y-auto">
-              {catalog.colors.length === 0 ? (
-                <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
-                  No colors added yet. Scanning allows free text until you add colors here.
-                </p>
-              ) : (
-                catalog.colors.map((item) => (
-                  <div key={item} className="flex items-center justify-between py-2 text-sm">
-                    <span className="text-slate-800 dark:text-slate-200 truncate">{item}</span>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveCatalogItem('colors', item)}
-                      aria-label={`Remove color ${item}`}
-                      className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+            );
+          })}
         </div>
 
         {catalogMsg && (

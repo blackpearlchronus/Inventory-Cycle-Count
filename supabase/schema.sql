@@ -6,6 +6,8 @@ create table if not exists public.vin_scans (
   loc text not null check (loc in ('ALABANG', 'CDO', 'DAVAO', 'CEBU', 'PAGADIAN')),
   model text not null default '',
   color text not null default '',
+  type text not null default '',
+  status text not null default '',
   wh text not null default '',
   lot text not null default '',
   rem text not null default '',
@@ -13,6 +15,10 @@ create table if not exists public.vin_scans (
   at bigint not null,
   sync text not null default 'synced' check (sync in ('pending', 'synced', 'failed'))
 );
+
+-- Idempotent migration for existing databases: add type and status to vin_scans
+alter table public.vin_scans add column if not exists type text not null default '';
+alter table public.vin_scans add column if not exists status text not null default '';
 
 create index if not exists idx_vin_scans_loc on public.vin_scans (loc);
 create index if not exists idx_vin_scans_at on public.vin_scans (at desc);

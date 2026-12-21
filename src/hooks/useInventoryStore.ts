@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivityLog,
+  CatalogKind,
   InventoryState,
   LocationCode,
   LogStatus,
@@ -10,6 +11,7 @@ import type {
   StickyScanFields,
   SupabaseStatus,
   SyncStatus,
+  UnitCatalog,
   UserProfile,
   UserRole,
 } from '../types';
@@ -99,6 +101,29 @@ function normalizeCatalogList(raw: unknown): string[] {
   return mergeUniqueSorted([], raw.filter((v): v is string => typeof v === 'string'));
 }
 
+function normalizeCatalog(raw: unknown): UnitCatalog {
+  const obj = (raw ?? {}) as Partial<UnitCatalog>;
+  return {
+    models: normalizeCatalogList(obj.models),
+    colors: normalizeCatalogList(obj.colors),
+    types: normalizeCatalogList(obj.types),
+    statuses: normalizeCatalogList(obj.statuses),
+  };
+}
+
+function normalizeScanRecord(raw: ScanRecord): ScanRecord {
+  return {
+    ...raw,
+    model: typeof raw.model === 'string' ? raw.model : '',
+    color: typeof raw.color === 'string' ? raw.color : '',
+    type: typeof raw.type === 'string' ? raw.type : '',
+    status: typeof raw.status === 'string' ? raw.status : '',
+    wh: typeof raw.wh === 'string' ? raw.wh : '',
+    lot: typeof raw.lot === 'string' ? raw.lot : '',
+    rem: typeof raw.rem === 'string' ? raw.rem : '',
+  };
+}
+
 function createEmptyState(): InventoryState {
   return {
     scans: [],
@@ -109,7 +134,7 @@ function createEmptyState(): InventoryState {
     settings: {
       sheetUrl: '',
       refs: {},
-      catalog: { models: [], colors: [] },
+      catalog: { models: [], colors: [], types: [], statuses: [] },
     },
   };
 }
@@ -120,7 +145,7 @@ function loadState(): InventoryState {
     if (!raw) return createEmptyState();
     const parsed = JSON.parse(raw) as Partial<InventoryState>;
     return {
-      scans: Array.isArray(parsed.scans) ? parsed.scans : [],
+      scans: Array.isArray(parsed.scans) ? parsed.scans.map(normalizeScanRecord) : [],
       refs: Array.isArray(parsed.refs) ? parsed.refs : [],
       dups: Array.isArray(parsed.dups) ? parsed.dups : [],
       logs: Array.isArray(parsed.logs) ? parsed.logs : [],
@@ -128,10 +153,7 @@ function loadState(): InventoryState {
       settings: {
         sheetUrl: typeof parsed.settings?.sheetUrl === 'string' ? parsed.settings.sheetUrl : '',
         refs: parsed.settings?.refs && typeof parsed.settings.refs === 'object' ? parsed.settings.refs : {},
-        catalog: {
-          models: normalizeCatalogList(parsed.settings?.catalog?.models),
-          colors: normalizeCatalogList(parsed.settings?.catalog?.colors),
-        },
+        catalog: normalizeCatalog(parsed.settings?.catalog),
       },
     };
   } catch {
@@ -172,6 +194,8 @@ function loadStickyFields(): StickyScanFields {
         loc: parsed.loc ?? '',
         model: parsed.model ?? '',
         color: parsed.color ?? '',
+        type: parsed.type ?? '',
+        status: parsed.status ?? '',
         wh: parsed.wh ?? '',
         lot: parsed.lot ?? '',
       };
@@ -179,7 +203,7 @@ function loadStickyFields(): StickyScanFields {
   } catch {
     // ignore
   }
-  return { loc: '', model: '', color: '', wh: '', lot: '' };
+  return { loc: '', model: '', color: '', type: '', status: '', wh: '', lot: '' };
 }
 
 export interface AddScanInput {
@@ -187,6 +211,8 @@ export interface AddScanInput {
   loc: LocationCode;
   model: string;
   color: string;
+  type: string;
+  status: string;
   wh: string;
   lot: string;
   rem: string;
@@ -212,7 +238,7 @@ export function useInventoryStore() {
 
   const applyRemoteState = useCallback((remote: InventoryState) => {
     setState((prev) => ({
-      scans: remote.scans,
+      scans: Array.isArray(remote.scans) ? remote.scans.map(normalizeScanRecord) : [],
       refs: remote.refs,
       dups: remote.dups,
       logs: remote.logs,
@@ -220,7 +246,7 @@ export function useInventoryStore() {
       settings: {
         sheetUrl: prev.settings.sheetUrl,
         refs: remote.settings.refs ?? {},
-        catalog: remote.settings.catalog ?? { models: [], colors: [] },
+        catalog: normalizeCatalog(remote.settings.catalog),
       },
     }));
   }, []);
@@ -477,6 +503,8 @@ export function useInventoryStore() {
         id: vin,
         model: input.model.trim(),
         color: input.color.trim(),
+        type: input.type.trim(),
+        status: input.status.trim(),
         wh: input.wh.trim(),
         lot: input.lot.trim(),
         rem: input.rem.trim(),
@@ -746,7 +774,7 @@ export function useInventoryStore() {
   );
 
   const addCatalogItems = useCallback(
-    (kind: 'models' | 'colors', rawInput: string): number => {
+    (kind: CatalogKind, rawInput: string): number => {
       if (!currentUser || currentUser.role !== 'admin') return 0;
       const entries = rawInput
         .split(/[\n,]+/)
@@ -788,8 +816,14 @@ export function useInventoryStore() {
   );
 
   const removeCatalogItem = useCallback(
-    (kind: 'models' | 'colors', value: string) => {
+    (kind: CatalogKind, value: string) => {
       if (!currentUser || currentUser.role !== 'admin') return;
+      const singularLabel: Record<CatalogKind, string> = {
+        models: 'model',
+        colors: 'color',
+        types: 'type',
+        statuses: 'status',
+      };
       const nextCatalog = {
         ...state.settings.catalog,
         [kind]: state.settings.catalog[kind].filter((v) => v !== value),
@@ -806,7 +840,7 @@ export function useInventoryStore() {
         logs: appendLog(
           prev.logs,
           currentUser.name,
-          `Removed ${kind === 'models' ? 'model' : 'color'}`,
+          `Removed ${singularLabel[kind]}`,
           value,
           'WARN',
         ),
@@ -818,8 +852,10 @@ export function useInventoryStore() {
     [appendLog, currentUser, state.settings.catalog],
   );
 
-  const importCatalogFromData = useCallback((): { models: number; colors: number } => {
-    if (!currentUser || currentUser.role !== 'admin') return { models: 0, colors: 0 };
+  const importCatalogFromData = useCallback((): { models: number; colors: number; types: number; statuses: number } => {
+    if (!currentUser || currentUser.role !== 'admin') {
+      return { models: 0, colors: 0, types: 0, statuses: 0 };
+    }
     const foundModels = [
       ...state.scans.map((s) => s.model),
       ...state.refs.map((r) => r.model),
@@ -828,12 +864,26 @@ export function useInventoryStore() {
       ...state.scans.map((s) => s.color),
       ...state.refs.map((r) => r.color),
     ];
+    const foundTypes = state.scans.map((s) => s.type);
+    const foundStatuses = state.scans.map((s) => s.status);
+
     const nextModels = mergeUniqueSorted(state.settings.catalog.models, foundModels);
     const nextColors = mergeUniqueSorted(state.settings.catalog.colors, foundColors);
+    const nextTypes = mergeUniqueSorted(state.settings.catalog.types, foundTypes);
+    const nextStatuses = mergeUniqueSorted(state.settings.catalog.statuses, foundStatuses);
+
     const addedModels = nextModels.length - state.settings.catalog.models.length;
     const addedColors = nextColors.length - state.settings.catalog.colors.length;
+    const addedTypes = nextTypes.length - state.settings.catalog.types.length;
+    const addedStatuses = nextStatuses.length - state.settings.catalog.statuses.length;
 
-    if (addedModels > 0 || addedColors > 0) {
+    if (addedModels > 0 || addedColors > 0 || addedTypes > 0 || addedStatuses > 0) {
+      const nextCatalog: UnitCatalog = {
+        models: nextModels,
+        colors: nextColors,
+        types: nextTypes,
+        statuses: nextStatuses,
+      };
       setState((prev) => ({
         ...prev,
         settings: {
@@ -841,22 +891,24 @@ export function useInventoryStore() {
           catalog: {
             models: mergeUniqueSorted(prev.settings.catalog.models, foundModels),
             colors: mergeUniqueSorted(prev.settings.catalog.colors, foundColors),
+            types: mergeUniqueSorted(prev.settings.catalog.types, foundTypes),
+            statuses: mergeUniqueSorted(prev.settings.catalog.statuses, foundStatuses),
           },
         },
         logs: appendLog(
           prev.logs,
           currentUser.name,
           'Catalog imported from records',
-          `+${addedModels} models, +${addedColors} colors`,
+          `+${addedModels} models, +${addedColors} colors, +${addedTypes} types, +${addedStatuses} status`,
           'OK',
         ),
       }));
       if (supabaseReadyRef.current && serverTokenRef.current) {
-        void apiSaveCatalog({ models: nextModels, colors: nextColors }, serverTokenRef.current);
+        void apiSaveCatalog(nextCatalog, serverTokenRef.current);
       }
     }
-    return { models: addedModels, colors: addedColors };
-  }, [appendLog, currentUser, state.refs, state.scans, state.settings.catalog.colors, state.settings.catalog.models]);
+    return { models: addedModels, colors: addedColors, types: addedTypes, statuses: addedStatuses };
+  }, [appendLog, currentUser, state.refs, state.scans, state.settings.catalog]);
 
   const updateSheetUrl = useCallback(
     (url: string) => {
@@ -872,7 +924,7 @@ export function useInventoryStore() {
 
   const loadSampleData = useCallback(() => {
     const sample = createSampleDataset();
-    const mergedCatalog = {
+    const mergedCatalog: UnitCatalog = {
       models: mergeUniqueSorted(state.settings.catalog.models, [
         ...sample.scans.map((s) => s.model),
         ...sample.refs.map((r) => r.model),
@@ -881,6 +933,14 @@ export function useInventoryStore() {
         ...sample.scans.map((s) => s.color),
         ...sample.refs.map((r) => r.color),
       ]),
+      types: mergeUniqueSorted(
+        state.settings.catalog.types,
+        sample.scans.map((s) => s.type),
+      ),
+      statuses: mergeUniqueSorted(
+        state.settings.catalog.statuses,
+        sample.scans.map((s) => s.status),
+      ),
     };
     const nextState: InventoryState = {
       ...state,
@@ -935,7 +995,7 @@ export function useInventoryStore() {
           return { ok: false, message: 'Invalid backup file format.' };
         }
         const restored: InventoryState = {
-          scans: parsed.scans,
+          scans: parsed.scans.map(normalizeScanRecord),
           refs: parsed.refs,
           dups: Array.isArray(parsed.dups) ? parsed.dups : [],
           logs: appendLog(Array.isArray(parsed.logs) ? parsed.logs : [], currentUser?.name ?? 'Admin', 'JSON backup restored', `${parsed.scans.length} scans`, 'OK'),
@@ -943,10 +1003,7 @@ export function useInventoryStore() {
           settings: {
             sheetUrl: typeof parsed.settings?.sheetUrl === 'string' ? parsed.settings.sheetUrl : '',
             refs: parsed.settings?.refs && typeof parsed.settings.refs === 'object' ? parsed.settings.refs : {},
-            catalog: {
-              models: normalizeCatalogList(parsed.settings?.catalog?.models),
-              colors: normalizeCatalogList(parsed.settings?.catalog?.colors),
-            },
+            catalog: normalizeCatalog(parsed.settings?.catalog),
           },
         };
         setState(restored);

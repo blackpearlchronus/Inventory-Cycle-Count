@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { LocationCode, ScanRecord, SyncStatus, UserProfile } from '../types';
 import { canExport, canScan } from '../types';
-import { exportScansToXlsx, formatDateTime } from '../utils/inventory';
+import { exportScansToCsv, exportScansToXlsx, formatDateTime } from '../utils/inventory';
 
 interface RecordsViewProps {
   currentUser: UserProfile;
@@ -26,7 +26,7 @@ interface RecordsViewProps {
   onLogExport: (count: number) => void;
 }
 
-type SortKey = 'at' | 'model' | 'vin' | 'wh' | 'loc';
+type SortKey = 'at' | 'model' | 'type' | 'status' | 'vin' | 'wh' | 'loc';
 
 const PAGE_SIZE = 25;
 
@@ -42,6 +42,8 @@ export function RecordsView({
 }: RecordsViewProps) {
   const [query, setQuery] = useState('');
   const [syncFilter, setSyncFilter] = useState<'all' | SyncStatus>('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [sortKey, setSortKey] = useState<SortKey>('at');
   const [sortDir, setSortDir] = useState<1 | -1>(-1);
   const [page, setPage] = useState(0);
@@ -50,13 +52,41 @@ export function RecordsView({
   const isAdmin = currentUser.role === 'admin';
   const allowExport = canExport(currentUser.role);
 
+  const typeOptions = useMemo(() => {
+    const vals = new Set<string>();
+    let hasBlank = false;
+    for (const s of scopedScans) {
+      const t = (s.type ?? '').trim();
+      if (t) vals.add(t);
+      else hasBlank = true;
+    }
+    return { values: Array.from(vals).sort((a, b) => a.localeCompare(b)), hasBlank };
+  }, [scopedScans]);
+
+  const statusOptions = useMemo(() => {
+    const vals = new Set<string>();
+    let hasBlank = false;
+    for (const s of scopedScans) {
+      const st = (s.status ?? '').trim();
+      if (st) vals.add(st);
+      else hasBlank = true;
+    }
+    return { values: Array.from(vals).sort((a, b) => a.localeCompare(b)), hasBlank };
+  }, [scopedScans]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return scopedScans
       .filter((row) => {
         if (syncFilter !== 'all' && row.sync !== syncFilter) return false;
+        const rowType = (row.type ?? '').trim();
+        const rowStatus = (row.status ?? '').trim();
+        if (typeFilter === '__BLANK__' && rowType !== '') return false;
+        if (typeFilter !== 'all' && typeFilter !== '__BLANK__' && rowType !== typeFilter) return false;
+        if (statusFilter === '__BLANK__' && rowStatus !== '') return false;
+        if (statusFilter !== 'all' && statusFilter !== '__BLANK__' && rowStatus !== statusFilter) return false;
         if (!q) return true;
-        return [row.id, row.model, row.color, row.wh, row.lot, row.rem, row.by, row.loc]
+        return [row.id, row.model, row.color, row.type, row.status, row.wh, row.lot, row.rem, row.by, row.loc]
           .join(' ')
           .toLowerCase()
           .includes(q);
@@ -67,7 +97,7 @@ export function RecordsView({
         if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * sortDir;
         return String(av ?? '').localeCompare(String(bv ?? '')) * sortDir;
       });
-  }, [scopedScans, query, syncFilter, sortKey, sortDir]);
+  }, [scopedScans, query, syncFilter, typeFilter, statusFilter, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -85,6 +115,14 @@ export function RecordsView({
 
   const handleExport = () => {
     exportScansToXlsx(
+      filtered,
+      effectiveLocationFilter ? `cycle-count-${effectiveLocationFilter.toLowerCase()}` : 'cycle-count',
+    );
+    onLogExport(filtered.length);
+  };
+
+  const handleExportCsv = () => {
+    exportScansToCsv(
       filtered,
       effectiveLocationFilter ? `cycle-count-${effectiveLocationFilter.toLowerCase()}` : 'cycle-count',
     );
@@ -140,7 +178,7 @@ export function RecordsView({
                 setQuery(e.target.value);
                 setPage(0);
               }}
-              placeholder="Search VIN, model, color, warehouse, lot, or operator…"
+              placeholder="Search VIN, model, color, type, status, warehouse, lot, or operator…"
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
             />
           </div>
@@ -166,6 +204,42 @@ export function RecordsView({
               ))}
             </div>
 
+            <select
+              aria-label="Filter by type"
+              value={typeFilter}
+              onChange={(e) => {
+                setTypeFilter(e.target.value);
+                setPage(0);
+              }}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-800 dark:text-slate-200"
+            >
+              <option value="all">All types</option>
+              {typeOptions.values.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+              {typeOptions.hasBlank && <option value="__BLANK__">(blank)</option>}
+            </select>
+
+            <select
+              aria-label="Filter by status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(0);
+              }}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-800 dark:text-slate-200"
+            >
+              <option value="all">All status</option>
+              {statusOptions.values.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+              {statusOptions.hasBlank && <option value="__BLANK__">(blank)</option>}
+            </select>
+
             <div className="flex items-center gap-1">
               <select
                 aria-label="Sort records by"
@@ -178,6 +252,8 @@ export function RecordsView({
               >
                 <option value="at">Sort: Date</option>
                 <option value="model">Sort: Model</option>
+                <option value="type">Sort: Type</option>
+                <option value="status">Sort: Status</option>
                 <option value="vin">Sort: VIN</option>
                 <option value="wh">Sort: Warehouse</option>
                 <option value="loc">Sort: Location</option>
@@ -205,15 +281,26 @@ export function RecordsView({
             )}
 
             {allowExport && (
-              <button
-                type="button"
-                onClick={handleExport}
-                disabled={filtered.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors whitespace-nowrap disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export Excel</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={filtered.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  disabled={filtered.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export Excel</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -247,6 +334,16 @@ export function RecordsView({
               </th>
               <th className="py-2.5 px-3 whitespace-nowrap">Color</th>
               <th className="py-2.5 px-3 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('type')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  Type
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('status')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  Status
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
                 <button type="button" onClick={() => toggleSort('wh')} className="hover:text-slate-900 dark:hover:text-slate-200">
                   Warehouse
                 </button>
@@ -271,7 +368,7 @@ export function RecordsView({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
             {pageRows.length === 0 ? (
               <tr>
-                <td colSpan={isAdmin ? 11 : 10} className="py-12 px-6 text-center">
+                <td colSpan={isAdmin ? 13 : 12} className="py-12 px-6 text-center">
                   <p className="text-sm text-slate-600 dark:text-slate-400">
                     {scopedScans.length === 0
                       ? 'No VIN scans have been recorded yet.'
@@ -299,6 +396,12 @@ export function RecordsView({
                   </td>
                   <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                     {row.color || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.type || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.status || '—'}
                   </td>
                   <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                     {row.wh || '—'}

@@ -64,6 +64,8 @@ export function ScanView({
   const [autoRecord, setAutoRecord] = useState<boolean>(loadAutoRecord);
   const [customModelMode, setCustomModelMode] = useState(false);
   const [customColorMode, setCustomColorMode] = useState(false);
+  const [customTypeMode, setCustomTypeMode] = useState(false);
+  const [customStatusMode, setCustomStatusMode] = useState(false);
 
   const vinInputRef = useRef<HTMLInputElement>(null);
 
@@ -84,6 +86,22 @@ export function ScanView({
     stickyFields.color && !catalog.colors.includes(stickyFields.color) && !customColorMode
       ? [stickyFields.color, ...catalog.colors]
       : catalog.colors;
+
+  const typeOptions =
+    stickyFields.type && !catalog.types.includes(stickyFields.type) && !customTypeMode
+      ? [stickyFields.type, ...catalog.types]
+      : catalog.types;
+
+  const statusOptions =
+    stickyFields.status && !catalog.statuses.includes(stickyFields.status) && !customStatusMode
+      ? [stickyFields.status, ...catalog.statuses]
+      : catalog.statuses;
+
+  const hasEmptyCatalogList =
+    catalog.models.length === 0 ||
+    catalog.colors.length === 0 ||
+    catalog.types.length === 0 ||
+    catalog.statuses.length === 0;
 
   useEffect(() => {
     vinInputRef.current?.focus();
@@ -117,6 +135,8 @@ export function ScanView({
       loc: resolvedLocation,
       model: stickyFields.model,
       color: stickyFields.color,
+      type: stickyFields.type,
+      status: stickyFields.status,
       wh: stickyFields.wh,
       lot: stickyFields.lot,
       rem,
@@ -127,6 +147,8 @@ export function ScanView({
       const details = [
         res.record.loc,
         res.record.model,
+        res.record.type,
+        res.record.status,
         res.record.wh,
         sourceDetail,
       ].filter(Boolean);
@@ -197,6 +219,8 @@ export function ScanView({
     onStickyChange({
       model: '',
       color: '',
+      type: '',
+      status: '',
       wh: '',
       lot: '',
     });
@@ -254,7 +278,7 @@ export function ScanView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label htmlFor="scan-loc" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                 Location
@@ -383,6 +407,112 @@ export function ScanView({
             </div>
 
             <div>
+              <label htmlFor="scan-type" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Type
+              </label>
+              {catalog.types.length > 0 && !customTypeMode ? (
+                <select
+                  id="scan-type"
+                  value={stickyFields.type}
+                  onChange={(e) => {
+                    if (e.target.value === '__CUSTOM__') {
+                      setCustomTypeMode(true);
+                      onStickyChange({ type: '' });
+                    } else {
+                      onStickyChange({ type: e.target.value });
+                    }
+                  }}
+                  disabled={!allowScan || missingAssignedLoc}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 disabled:opacity-60"
+                >
+                  <option value="">Select type…</option>
+                  {typeOptions.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">Other (type custom)…</option>
+                </select>
+              ) : (
+                <div className="relative">
+                  <input
+                    id="scan-type"
+                    type="text"
+                    value={stickyFields.type}
+                    onChange={(e) => onStickyChange({ type: e.target.value })}
+                    disabled={!allowScan || missingAssignedLoc}
+                    placeholder={catalog.types.length === 0 ? 'Type unit type' : 'Custom type'}
+                    className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 disabled:opacity-60 ${
+                      customTypeMode && catalog.types.length > 0 ? 'pr-12' : ''
+                    }`}
+                  />
+                  {customTypeMode && catalog.types.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomTypeMode(false)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                    >
+                      List
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="scan-status" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                Status
+              </label>
+              {catalog.statuses.length > 0 && !customStatusMode ? (
+                <select
+                  id="scan-status"
+                  value={stickyFields.status}
+                  onChange={(e) => {
+                    if (e.target.value === '__CUSTOM__') {
+                      setCustomStatusMode(true);
+                      onStickyChange({ status: '' });
+                    } else {
+                      onStickyChange({ status: e.target.value });
+                    }
+                  }}
+                  disabled={!allowScan || missingAssignedLoc}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 disabled:opacity-60"
+                >
+                  <option value="">Select status…</option>
+                  {statusOptions.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">Other (type custom)…</option>
+                </select>
+              ) : (
+                <div className="relative">
+                  <input
+                    id="scan-status"
+                    type="text"
+                    value={stickyFields.status}
+                    onChange={(e) => onStickyChange({ status: e.target.value })}
+                    disabled={!allowScan || missingAssignedLoc}
+                    placeholder={catalog.statuses.length === 0 ? 'Type status' : 'Custom status'}
+                    className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 disabled:opacity-60 ${
+                      customStatusMode && catalog.statuses.length > 0 ? 'pr-12' : ''
+                    }`}
+                  />
+                  {customStatusMode && catalog.statuses.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomStatusMode(false)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline"
+                    >
+                      List
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
               <label htmlFor="scan-wh" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                 Warehouse
               </label>
@@ -443,8 +573,8 @@ export function ScanView({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500 dark:text-slate-400">
             <span>
-              Model, color, warehouse, and lot stay filled between scans. Only VIN and remarks clear.
-              {isAdmin && (catalog.models.length === 0 || catalog.colors.length === 0) && onOpenCatalog && (
+              Model, color, type, status, warehouse, and lot stay filled between scans. Only VIN and remarks clear.
+              {isAdmin && hasEmptyCatalogList && onOpenCatalog && (
                 <>
                   {' '}
                   <button
@@ -452,12 +582,12 @@ export function ScanView({
                     onClick={onOpenCatalog}
                     className="font-medium text-blue-700 dark:text-blue-400 hover:underline"
                   >
-                    Manage model & color dropdowns
+                    Open unit catalog
                   </button>
                 </>
               )}
             </span>
-            {(stickyFields.model || stickyFields.color || stickyFields.wh || stickyFields.lot) && (
+            {(stickyFields.model || stickyFields.color || stickyFields.type || stickyFields.status || stickyFields.wh || stickyFields.lot) && (
               <button
                 type="button"
                 onClick={clearStickyDetails}
@@ -533,6 +663,8 @@ export function ScanView({
                 <th className="py-2.5 px-6 whitespace-nowrap">VIN</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Model</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Color</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Type</th>
+                <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Warehouse</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Lot</th>
                 <th className="py-2.5 px-4 whitespace-nowrap">Location</th>
@@ -543,7 +675,7 @@ export function ScanView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {recentScans.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                  <td colSpan={10} className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
                     No scans recorded yet. Scan or type a VIN above to add the first entry.
                   </td>
                 </tr>
@@ -561,6 +693,12 @@ export function ScanView({
                     </td>
                     <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {row.color || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      {row.type || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      {row.status || '—'}
                     </td>
                     <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {row.wh || '—'}
