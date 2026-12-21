@@ -1,5 +1,5 @@
--- VIN Cycle Count — Supabase schema
--- Run this once in your Supabase project's SQL Editor.
+-- VIN Cycle Count — Supabase schema (hardened for server-only secret key)
+-- Run this in your Supabase project's SQL Editor.
 
 create table if not exists public.vin_scans (
   id text primary key,
@@ -52,26 +52,31 @@ create table if not exists public.vin_app_config (
   updated_at timestamptz not null default now()
 );
 
--- Enable Row Level Security
+-- Enable Row Level Security on every table (no anon or authenticated policies)
 alter table public.vin_scans enable row level security;
 alter table public.vin_refs enable row level security;
 alter table public.vin_dups enable row level security;
 alter table public.vin_logs enable row level security;
 alter table public.vin_app_config enable row level security;
 
--- Policies for server-side access via the project's anon key.
--- Note: For production multi-tenant isolation, switch to Supabase Auth or a server-only service role key and tighten these policies.
+-- Remove any legacy permissive policies if previously created
 drop policy if exists "vin_scans_all" on public.vin_scans;
-create policy "vin_scans_all" on public.vin_scans for all to anon, authenticated using (true) with check (true);
-
 drop policy if exists "vin_refs_all" on public.vin_refs;
-create policy "vin_refs_all" on public.vin_refs for all to anon, authenticated using (true) with check (true);
-
 drop policy if exists "vin_dups_all" on public.vin_dups;
-create policy "vin_dups_all" on public.vin_dups for all to anon, authenticated using (true) with check (true);
-
 drop policy if exists "vin_logs_all" on public.vin_logs;
-create policy "vin_logs_all" on public.vin_logs for all to anon, authenticated using (true) with check (true);
-
 drop policy if exists "vin_app_config_all" on public.vin_app_config;
-create policy "vin_app_config_all" on public.vin_app_config for all to anon, authenticated using (true) with check (true);
+
+-- Explicitly revoke direct client access from anon and authenticated roles
+revoke all on table public.vin_scans from anon, authenticated;
+revoke all on table public.vin_refs from anon, authenticated;
+revoke all on table public.vin_dups from anon, authenticated;
+revoke all on table public.vin_logs from anon, authenticated;
+revoke all on table public.vin_app_config from anon, authenticated;
+
+-- Grant only the table permissions needed by the server-side service_role
+grant usage on schema public to service_role;
+grant select, insert, update, delete on table public.vin_scans to service_role;
+grant select, insert, update, delete on table public.vin_refs to service_role;
+grant select, insert, update, delete on table public.vin_dups to service_role;
+grant select, insert, update, delete on table public.vin_logs to service_role;
+grant select, insert, update, delete on table public.vin_app_config to service_role;

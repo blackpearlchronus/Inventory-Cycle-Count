@@ -79,6 +79,7 @@ export interface SupabaseStatus {
   configured: boolean;
   connected: boolean;
   schemaReady: boolean;
+  needsBootstrap?: boolean;
   scanCount?: number;
   code?: string;
   message: string;

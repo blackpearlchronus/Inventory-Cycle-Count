@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, ArrowRight, AlertCircle } from 'lucide-react';
-import type { UserProfile } from '../types';
+import { Eye, EyeOff, ArrowRight, AlertCircle, ShieldCheck } from 'lucide-react';
+import type { SupabaseStatus, UserProfile } from '../types';
 import { ROLE_LABELS } from '../types';
 
 interface LoginViewProps {
   users: UserProfile[];
+  supabaseStatus: SupabaseStatus | null;
   onSignIn: (
     email: string,
     password: string,
@@ -12,23 +13,44 @@ interface LoginViewProps {
     | { ok: true; user: UserProfile }
     | { ok: false; message: string }
     | Promise<{ ok: true; user: UserProfile } | { ok: false; message: string }>;
+  onBootstrapAdmin: (
+    name: string,
+    email: string,
+    password: string,
+  ) => Promise<{ ok: true; user: UserProfile } | { ok: false; message: string }>;
   onQuickSwitch: (userId: string) => void;
 }
 
-export function LoginView({ users, onSignIn, onQuickSwitch }: LoginViewProps) {
+export function LoginView({
+  users,
+  supabaseStatus,
+  onSignIn,
+  onBootstrapAdmin,
+  onQuickSwitch,
+}: LoginViewProps) {
+  const [name, setName] = useState('');
   const [email, setEmail] = useState(users[0]?.email ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const isBootstrap = Boolean(supabaseStatus?.schemaReady && supabaseStatus?.needsBootstrap);
   const activeUsers = users.filter((u) => u.active);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    const result = await onSignIn(email, password);
-    if (!result.ok) {
-      setError(result.message);
+    setSubmitting(true);
+    try {
+      const result = isBootstrap
+        ? await onBootstrapAdmin(name, email, password)
+        : await onSignIn(email, password);
+      if (!result.ok) {
+        setError(result.message);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -52,13 +74,35 @@ export function LoginView({ users, onSignIn, onQuickSwitch }: LoginViewProps) {
 
         <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8">
           <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-1">
-            Sign in to workspace
+            {isBootstrap ? 'Create first Administrator' : 'Sign in to workspace'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-            Select a local operator profile or sign in with your account email.
+            {isBootstrap
+              ? 'No Supabase accounts exist yet. Create the initial Administrator account to lock down Pull and Push sync.'
+              : supabaseStatus?.schemaReady
+                ? 'Sign in with your Supabase workspace email and password.'
+                : 'Select a local operator profile or sign in with your account email.'}
           </p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {isBootstrap && (
+              <div>
+                <label htmlFor="login-name" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Full name
+                </label>
+                <input
+                  id="login-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  autoComplete="name"
+                  required
+                  placeholder="Administrator name"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
+                />
+              </div>
+            )}
+
             <div>
               <label htmlFor="login-email" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 Email
@@ -76,7 +120,12 @@ export function LoginView({ users, onSignIn, onQuickSwitch }: LoginViewProps) {
 
             <div>
               <label htmlFor="login-password" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                Password <span className="font-normal text-slate-400 dark:text-slate-500">(if configured)</span>
+                Password{' '}
+                {isBootstrap ? (
+                  <span className="font-normal text-slate-400 dark:text-slate-500">(8+ characters)</span>
+                ) : !supabaseStatus?.schemaReady ? (
+                  <span className="font-normal text-slate-400 dark:text-slate-500">(if configured)</span>
+                ) : null}
               </label>
               <div className="relative">
                 <input
@@ -84,7 +133,9 @@ export function LoginView({ users, onSignIn, onQuickSwitch }: LoginViewProps) {
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="current-password"
+                  autoComplete={isBootstrap ? 'new-password' : 'current-password'}
+                  required={isBootstrap || Boolean(supabaseStatus?.schemaReady)}
+                  minLength={isBootstrap ? 8 : undefined}
                   className="w-full pl-3 pr-10 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
                 />
                 <button
@@ -107,17 +158,19 @@ export function LoginView({ users, onSignIn, onQuickSwitch }: LoginViewProps) {
 
             <button
               type="submit"
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors"
+              disabled={submitting}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors disabled:opacity-60"
             >
-              <span>Sign in</span>
-              <ArrowRight className="w-4 h-4" />
+              {isBootstrap ? <ShieldCheck className="w-4 h-4" /> : null}
+              <span>{isBootstrap ? 'Create Administrator & sign in' : 'Sign in'}</span>
+              {!isBootstrap ? <ArrowRight className="w-4 h-4" /> : null}
             </button>
           </form>
 
-          {activeUsers.length > 0 && (
+          {!isBootstrap && activeUsers.length > 0 && (
             <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-3">
-                Quick switch (local accounts without password)
+                Quick switch (local preview without server sync)
               </p>
               <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {activeUsers.filter((u) => !u.password && !u.hasPassword).map((user) => (
@@ -145,7 +198,9 @@ export function LoginView({ users, onSignIn, onQuickSwitch }: LoginViewProps) {
         </div>
 
         <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
-          All inventory records and accounts are stored locally in this browser.
+          {supabaseStatus?.schemaReady
+            ? 'Server sessions are kept in memory only and verified against Supabase.'
+            : 'All inventory records and accounts are stored locally in this browser.'}
         </p>
       </div>
     </div>

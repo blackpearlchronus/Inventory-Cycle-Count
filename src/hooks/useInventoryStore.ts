@@ -15,6 +15,7 @@ import type {
 } from '../types';
 import { createSampleDataset, normalizeVin, uid } from '../utils/inventory';
 import {
+  apiBootstrapAdmin,
   apiClearInventory,
   apiClearRefs,
   apiCreateDup,
@@ -204,7 +205,10 @@ export function useInventoryStore() {
   const [stickyFields, setStickyFieldsState] = useState<StickyScanFields>(loadStickyFields);
   const [supabaseStatus, setSupabaseStatus] = useState<SupabaseStatus | null>(null);
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [hasServerSession, setHasServerSession] = useState(false);
   const supabaseReadyRef = useRef(false);
+  // Kept strictly in React memory (never localStorage or sessionStorage)
+  const serverTokenRef = useRef<string | null>(null);
 
   const applyRemoteState = useCallback((remote: InventoryState) => {
     setState((prev) => ({
@@ -234,10 +238,20 @@ export function useInventoryStore() {
   }, []);
 
   const pullFromSupabase = useCallback(async (): Promise<{ ok: true; message: string } | { ok: false; message: string }> => {
+    if (!serverTokenRef.current) {
+      return {
+        ok: false,
+        message: 'Sign in with your Administrator account to pull data from Supabase.',
+      };
+    }
     setCloudBusy(true);
     try {
-      const res = await fetchWorkspace();
+      const res = await fetchWorkspace(serverTokenRef.current);
       if (!res.ok) {
+        if (res.code === 'unauthorized') {
+          serverTokenRef.current = null;
+          setHasServerSession(false);
+        }
         return { ok: false, message: res.message };
       }
       supabaseReadyRef.current = true;
@@ -246,6 +260,7 @@ export function useInventoryStore() {
         configured: true,
         connected: true,
         schemaReady: true,
+        needsBootstrap: false,
         scanCount: res.state.scans.length,
         message: 'Connected to Supabase.',
       });
@@ -259,10 +274,20 @@ export function useInventoryStore() {
   }, [applyRemoteState]);
 
   const pushLocalToSupabase = useCallback(async (): Promise<{ ok: true; message: string } | { ok: false; message: string }> => {
+    if (!serverTokenRef.current) {
+      return {
+        ok: false,
+        message: 'Sign in with your Administrator account to push data to Supabase.',
+      };
+    }
     setCloudBusy(true);
     try {
-      const res = await pushWorkspace(state);
+      const res = await pushWorkspace(state, serverTokenRef.current);
       if (!res.ok) {
+        if (res.code === 'unauthorized') {
+          serverTokenRef.current = null;
+          setHasServerSession(false);
+        }
         return { ok: false, message: res.message };
       }
       supabaseReadyRef.current = true;
@@ -270,6 +295,7 @@ export function useInventoryStore() {
         configured: true,
         connected: true,
         schemaReady: true,
+        needsBootstrap: false,
         scanCount: state.scans.length,
         message: 'Connected to Supabase.',
       });
@@ -288,26 +314,12 @@ export function useInventoryStore() {
       const status = await fetchSupabaseStatus();
       if (!active) return;
       setSupabaseStatus(status);
-      const ready = Boolean(status.connected && status.schemaReady);
-      supabaseReadyRef.current = ready;
-      if (ready) {
-        const res = await fetchWorkspace();
-        if (!active || !res.ok) return;
-        const hasRemoteData =
-          res.state.scans.length > 0 ||
-          res.state.refs.length > 0 ||
-          res.state.users.length > 0 ||
-          res.state.settings.catalog.models.length > 0 ||
-          res.state.settings.catalog.colors.length > 0;
-        if (hasRemoteData) {
-          applyRemoteState(res.state);
-        }
-      }
+      supabaseReadyRef.current = Boolean(status.connected && status.schemaReady);
     })();
     return () => {
       active = false;
     };
-  }, [applyRemoteState]);
+  }, []);
 
   useEffect(() => {
     try {
@@ -409,8 +421,8 @@ export function useInventoryStore() {
         ...prev,
         logs: [entry, ...prev.logs].slice(0, 500),
       }));
-      if (supabaseReadyRef.current) {
-        void apiCreateLog(entry);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiCreateLog(entry, serverTokenRef.current);
       }
     },
     [currentUser?.name],
@@ -454,9 +466,9 @@ export function useInventoryStore() {
           dups: [dupEntry, ...prev.dups],
           logs: [logEntry, ...prev.logs].slice(0, 500),
         }));
-        if (supabaseReadyRef.current) {
-          void apiCreateDup(dupEntry);
-          void apiCreateLog(logEntry);
+        if (supabaseReadyRef.current && serverTokenRef.current) {
+          void apiCreateDup(dupEntry, serverTokenRef.current);
+          void apiCreateLog(logEntry, serverTokenRef.current);
         }
         return { ok: false, reason: 'duplicate', existing };
       }
@@ -488,15 +500,15 @@ export function useInventoryStore() {
         logs: [logEntry, ...prev.logs].slice(0, 500),
       }));
 
-      if (supabaseReadyRef.current) {
-        void apiCreateScan({ ...record, sync: 'synced' }).then((res) => {
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiCreateScan({ ...record, sync: 'synced' }, serverTokenRef.current).then((res) => {
           const nextSync: SyncStatus = res.ok ? 'synced' : 'failed';
           setState((prev) => ({
             ...prev,
             scans: prev.scans.map((s) => (s.id === vin ? { ...s, sync: nextSync } : s)),
           }));
         });
-        void apiCreateLog(logEntry);
+        void apiCreateLog(logEntry, serverTokenRef.current);
       }
 
       return { ok: true, record };
@@ -512,8 +524,8 @@ export function useInventoryStore() {
         scans: prev.scans.filter((s) => s.id !== vin),
         logs: appendLog(prev.logs, currentUser.name, 'Scan deleted', vin, 'WARN'),
       }));
-      if (supabaseReadyRef.current) {
-        void apiDeleteScan(vin);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiDeleteScan(vin, serverTokenRef.current);
       }
     },
     [appendLog, currentUser],
@@ -527,8 +539,8 @@ export function useInventoryStore() {
         scans: prev.scans.map((s) => (s.id === vin ? { ...s, sync } : s)),
         logs: appendLog(prev.logs, currentUser.name, `Sync status: ${sync}`, vin, 'OK'),
       }));
-      if (supabaseReadyRef.current) {
-        void apiUpdateScanSync(vin, sync);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiUpdateScanSync(vin, sync, serverTokenRef.current);
       }
     },
     [appendLog, currentUser],
@@ -551,8 +563,8 @@ export function useInventoryStore() {
         logs: count > 0 ? appendLog(prev.logs, currentUser.name, 'Marked scans synced', `${count} VINs`, 'OK') : prev.logs,
       };
     });
-    if (supabaseReadyRef.current) {
-      void apiMarkAllSynced(effectiveLocationFilter);
+    if (supabaseReadyRef.current && serverTokenRef.current) {
+      void apiMarkAllSynced(effectiveLocationFilter, serverTokenRef.current);
     }
   }, [appendLog, currentUser, effectiveLocationFilter]);
 
@@ -582,8 +594,8 @@ export function useInventoryStore() {
           logs: appendLog(prev.logs, currentUser.name, 'Reference upload', `${loc}: ${items.length} VINs`, 'OK'),
         };
       });
-      if (supabaseReadyRef.current) {
-        void apiReplaceRefs(loc, items, meta);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiReplaceRefs(loc, items, meta, serverTokenRef.current);
       }
     },
     [appendLog, currentUser],
@@ -602,8 +614,8 @@ export function useInventoryStore() {
           logs: appendLog(prev.logs, currentUser.name, 'Reference cleared', loc, 'WARN'),
         };
       });
-      if (supabaseReadyRef.current) {
-        void apiClearRefs(loc);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiClearRefs(loc, serverTokenRef.current);
       }
     },
     [appendLog, currentUser],
@@ -642,16 +654,19 @@ export function useInventoryStore() {
         users: [...prev.users, newUser],
         logs: appendLog(prev.logs, currentUser.name, 'User created', `${name} (${input.role})`, 'OK'),
       }));
-      if (supabaseReadyRef.current) {
-        void apiCreateUser({
-          id: newUser.id,
-          name: newUser.name,
-          email: newUser.email,
-          password: input.password || undefined,
-          role: newUser.role,
-          loc: newUser.loc,
-          createdAt: newUser.createdAt,
-        });
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiCreateUser(
+          {
+            id: newUser.id,
+            name: newUser.name,
+            email: newUser.email,
+            password: input.password || undefined,
+            role: newUser.role,
+            loc: newUser.loc,
+            createdAt: newUser.createdAt,
+          },
+          serverTokenRef.current,
+        );
       }
       return { ok: true };
     },
@@ -700,8 +715,8 @@ export function useInventoryStore() {
           logs: changes.length > 0 ? appendLog(prev.logs, currentUser.name, `User updated (${changes.join(', ')})`, target.name, 'OK') : prev.logs,
         };
       });
-      if (supabaseReadyRef.current) {
-        void apiUpdateUser(id, patch);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiUpdateUser(id, patch, serverTokenRef.current);
       }
     },
     [appendLog, currentUser],
@@ -723,8 +738,8 @@ export function useInventoryStore() {
           logs: appendLog(prev.logs, currentUser.name, 'User removed', target.name, 'WARN'),
         };
       });
-      if (supabaseReadyRef.current) {
-        void apiDeleteUser(id);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiDeleteUser(id, serverTokenRef.current);
       }
     },
     [appendLog, currentUser],
@@ -764,8 +779,8 @@ export function useInventoryStore() {
           'OK',
         ),
       }));
-      if (supabaseReadyRef.current) {
-        void apiSaveCatalog(nextCatalog);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiSaveCatalog(nextCatalog, serverTokenRef.current);
       }
       return addedCount;
     },
@@ -796,8 +811,8 @@ export function useInventoryStore() {
           'WARN',
         ),
       }));
-      if (supabaseReadyRef.current) {
-        void apiSaveCatalog(nextCatalog);
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiSaveCatalog(nextCatalog, serverTokenRef.current);
       }
     },
     [appendLog, currentUser, state.settings.catalog],
@@ -836,8 +851,8 @@ export function useInventoryStore() {
           'OK',
         ),
       }));
-      if (supabaseReadyRef.current) {
-        void apiSaveCatalog({ models: nextModels, colors: nextColors });
+      if (supabaseReadyRef.current && serverTokenRef.current) {
+        void apiSaveCatalog({ models: nextModels, colors: nextColors }, serverTokenRef.current);
       }
     }
     return { models: addedModels, colors: addedColors };
@@ -880,8 +895,8 @@ export function useInventoryStore() {
       logs: appendLog(sample.logs, currentUser?.name ?? 'System', 'Sample dataset loaded', `${sample.scans.length} scans / ${sample.refs.length} refs`, 'OK'),
     };
     setState(nextState);
-    if (supabaseReadyRef.current) {
-      void pushWorkspace(nextState);
+    if (supabaseReadyRef.current && serverTokenRef.current) {
+      void pushWorkspace(nextState, serverTokenRef.current);
     }
   }, [appendLog, currentUser?.name, state]);
 
@@ -895,8 +910,8 @@ export function useInventoryStore() {
       settings: { ...prev.settings, refs: {} },
       logs: appendLog([], currentUser.name, 'Inventory data cleared', 'All locations', 'WARN'),
     }));
-    if (supabaseReadyRef.current) {
-      void apiClearInventory();
+    if (supabaseReadyRef.current && serverTokenRef.current) {
+      void apiClearInventory(serverTokenRef.current);
     }
   }, [appendLog, currentUser]);
 
@@ -935,8 +950,8 @@ export function useInventoryStore() {
           },
         };
         setState(restored);
-        if (supabaseReadyRef.current) {
-          void pushWorkspace(restored);
+        if (supabaseReadyRef.current && serverTokenRef.current) {
+          void pushWorkspace(restored, serverTokenRef.current);
         }
         return { ok: true };
       } catch {
@@ -946,6 +961,41 @@ export function useInventoryStore() {
     [appendLog, currentUser?.name],
   );
 
+  const bootstrapFirstAdmin = useCallback(
+    async (
+      name: string,
+      email: string,
+      password: string,
+    ): Promise<{ ok: true; user: UserProfile } | { ok: false; message: string }> => {
+      const res = await apiBootstrapAdmin(name, email, password);
+      if (!res.ok) {
+        return { ok: false, message: res.message };
+      }
+      const { user: target, token } = res.data;
+      serverTokenRef.current = token;
+      setHasServerSession(true);
+      setSupabaseStatus((prev) => ({
+        configured: true,
+        connected: true,
+        schemaReady: true,
+        needsBootstrap: false,
+        scanCount: prev?.scanCount ?? 0,
+        message: 'Connected to Supabase.',
+      }));
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.some((u) => u.id === target.id) ? prev.users : [target, ...prev.users],
+      }));
+      setCurrentUserId(target.id);
+      if (target.loc) {
+        setStickyFieldsState((prev) => ({ ...prev, loc: target.loc }));
+      }
+      setLocationFilter('');
+      return { ok: true, user: target };
+    },
+    [],
+  );
+
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<{ ok: true; user: UserProfile } | { ok: false; message: string }> => {
       if (supabaseReadyRef.current) {
@@ -953,12 +1003,26 @@ export function useInventoryStore() {
         if (!res.ok) {
           return { ok: false, message: res.message };
         }
-        const target = res.data.user;
+        const { user: target, token } = res.data;
+        serverTokenRef.current = token;
+        setHasServerSession(true);
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.some((u) => u.id === target.id)
+            ? prev.users.map((u) => (u.id === target.id ? target : u))
+            : [target, ...prev.users],
+        }));
         setCurrentUserId(target.id);
         if (target.loc) {
           setStickyFieldsState((prev) => ({ ...prev, loc: target.loc }));
         }
         setLocationFilter(target.role === 'admin' ? '' : target.loc);
+        if (target.role === 'admin') {
+          const remote = await fetchWorkspace(token);
+          if (remote.ok) {
+            applyRemoteState(remote.state);
+          }
+        }
         return { ok: true, user: target };
       }
 
@@ -979,13 +1043,15 @@ export function useInventoryStore() {
       setLocationFilter(target.role === 'admin' ? '' : target.loc);
       return { ok: true, user: target };
     },
-    [state.users],
+    [applyRemoteState, state.users],
   );
 
   const switchUser = useCallback(
     (userId: string) => {
       const target = state.users.find((u) => u.id === userId);
       if (!target) return;
+      serverTokenRef.current = null;
+      setHasServerSession(false);
       setCurrentUserId(target.id);
       if (target.loc) {
         setStickyFieldsState((prev) => ({ ...prev, loc: target.loc }));
@@ -996,6 +1062,8 @@ export function useInventoryStore() {
   );
 
   const signOut = useCallback(() => {
+    serverTokenRef.current = null;
+    setHasServerSession(false);
     setCurrentUserId(null);
   }, []);
 
@@ -1039,9 +1107,11 @@ export function useInventoryStore() {
     exportBackupJson,
     importBackupJson,
     signInWithEmail,
+    bootstrapFirstAdmin,
     switchUser,
     signOut,
     supabaseStatus,
+    hasServerSession,
     cloudBusy,
     checkSupabaseConnection,
     pushLocalToSupabase,

@@ -16,14 +16,19 @@ import type {
 async function jsonRequest<T>(
   url: string,
   options?: RequestInit,
+  token?: string | null,
 ): Promise<{ ok: true; data: T } | { ok: false; code?: string; message: string; status: number }> {
   try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...((options?.headers as Record<string, string> | undefined) ?? {}),
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     const res = await fetch(url, {
       ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options?.headers ?? {}),
-      },
+      headers,
     });
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
@@ -52,6 +57,7 @@ export async function fetchSupabaseStatus(): Promise<SupabaseStatus> {
       configured: false,
       connected: false,
       schemaReady: false,
+      needsBootstrap: false,
       code: res.code,
       message: res.message,
     };
@@ -59,122 +65,194 @@ export async function fetchSupabaseStatus(): Promise<SupabaseStatus> {
   return res.data;
 }
 
-export async function fetchWorkspace(): Promise<
+export async function fetchWorkspace(token: string | null): Promise<
   { ok: true; state: InventoryState } | { ok: false; code?: string; message: string }
 > {
-  const res = await jsonRequest<{ ok: true; state: InventoryState }>('/api/workspace');
+  const res = await jsonRequest<{ ok: true; state: InventoryState }>('/api/workspace', undefined, token);
   if (!res.ok) return { ok: false, code: res.code, message: res.message };
   return { ok: true, state: res.data.state };
 }
 
-export async function pushWorkspace(state: InventoryState) {
-  return jsonRequest<{ ok: true; counts: Record<string, number> }>('/api/workspace/replace', {
-    method: 'POST',
-    body: JSON.stringify(state),
-  });
+export async function pushWorkspace(state: InventoryState, token: string | null) {
+  return jsonRequest<{ ok: true; counts: Record<string, number> }>(
+    '/api/workspace/replace',
+    {
+      method: 'POST',
+      body: JSON.stringify(state),
+    },
+    token,
+  );
 }
 
-export async function apiCreateScan(scan: ScanRecord) {
-  return jsonRequest<{ ok: true; id: string }>('/api/scans', {
-    method: 'POST',
-    body: JSON.stringify(scan),
-  });
+export async function apiCreateScan(scan: ScanRecord, token: string | null) {
+  return jsonRequest<{ ok: true; id: string }>(
+    '/api/scans',
+    {
+      method: 'POST',
+      body: JSON.stringify(scan),
+    },
+    token,
+  );
 }
 
-export async function apiUpdateScanSync(vin: string, sync: SyncStatus) {
-  return jsonRequest<{ ok: true }>(`/api/scans/${encodeURIComponent(vin)}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ sync }),
-  });
+export async function apiUpdateScanSync(vin: string, sync: SyncStatus, token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    `/api/scans/${encodeURIComponent(vin)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ sync }),
+    },
+    token,
+  );
 }
 
-export async function apiMarkAllSynced(loc: LocationCode | '') {
-  return jsonRequest<{ ok: true }>('/api/scans/mark-synced', {
-    method: 'POST',
-    body: JSON.stringify({ loc }),
-  });
+export async function apiMarkAllSynced(loc: LocationCode | '', token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    '/api/scans/mark-synced',
+    {
+      method: 'POST',
+      body: JSON.stringify({ loc }),
+    },
+    token,
+  );
 }
 
-export async function apiDeleteScan(vin: string) {
-  return jsonRequest<{ ok: true }>(`/api/scans/${encodeURIComponent(vin)}`, {
-    method: 'DELETE',
-  });
+export async function apiDeleteScan(vin: string, token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    `/api/scans/${encodeURIComponent(vin)}`,
+    {
+      method: 'DELETE',
+    },
+    token,
+  );
 }
 
-export async function apiCreateDup(dup: DuplicateAttempt) {
-  return jsonRequest<{ ok: true }>('/api/dups', {
-    method: 'POST',
-    body: JSON.stringify(dup),
-  });
+export async function apiCreateDup(dup: DuplicateAttempt, token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    '/api/dups',
+    {
+      method: 'POST',
+      body: JSON.stringify(dup),
+    },
+    token,
+  );
 }
 
-export async function apiCreateLog(log: ActivityLog) {
-  return jsonRequest<{ ok: true }>('/api/logs', {
-    method: 'POST',
-    body: JSON.stringify(log),
-  });
+export async function apiCreateLog(log: ActivityLog, token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    '/api/logs',
+    {
+      method: 'POST',
+      body: JSON.stringify(log),
+    },
+    token,
+  );
 }
 
-export async function apiReplaceRefs(loc: LocationCode, items: RefRecord[], meta: RefMeta) {
-  return jsonRequest<{ ok: true; count: number }>(`/api/refs/${encodeURIComponent(loc)}`, {
-    method: 'PUT',
-    body: JSON.stringify({ items, meta }),
-  });
+export async function apiReplaceRefs(
+  loc: LocationCode,
+  items: RefRecord[],
+  meta: RefMeta,
+  token: string | null,
+) {
+  return jsonRequest<{ ok: true; count: number }>(
+    `/api/refs/${encodeURIComponent(loc)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ items, meta }),
+    },
+    token,
+  );
 }
 
-export async function apiClearRefs(loc: LocationCode) {
-  return jsonRequest<{ ok: true }>(`/api/refs/${encodeURIComponent(loc)}`, {
-    method: 'DELETE',
-  });
+export async function apiClearRefs(loc: LocationCode, token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    `/api/refs/${encodeURIComponent(loc)}`,
+    {
+      method: 'DELETE',
+    },
+    token,
+  );
 }
 
-export async function apiClearInventory() {
-  return jsonRequest<{ ok: true }>('/api/inventory/clear', {
-    method: 'POST',
-  });
+export async function apiClearInventory(token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    '/api/inventory/clear',
+    {
+      method: 'POST',
+    },
+    token,
+  );
 }
 
-export async function apiSaveCatalog(catalog: UnitCatalog) {
-  return jsonRequest<{ ok: true; catalog: UnitCatalog }>('/api/catalog', {
-    method: 'PUT',
-    body: JSON.stringify(catalog),
-  });
+export async function apiSaveCatalog(catalog: UnitCatalog, token: string | null) {
+  return jsonRequest<{ ok: true; catalog: UnitCatalog }>(
+    '/api/catalog',
+    {
+      method: 'PUT',
+      body: JSON.stringify(catalog),
+    },
+    token,
+  );
 }
 
-export async function apiCreateUser(input: {
-  id: string;
-  name: string;
-  email: string;
-  password?: string;
-  role: UserRole;
-  loc: LocationCode | '';
-  createdAt: number;
-}) {
-  return jsonRequest<{ ok: true; user: UserProfile }>('/api/users', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
+export async function apiCreateUser(
+  input: {
+    id: string;
+    name: string;
+    email: string;
+    password?: string;
+    role: UserRole;
+    loc: LocationCode | '';
+    createdAt: number;
+  },
+  token: string | null,
+) {
+  return jsonRequest<{ ok: true; user: UserProfile }>(
+    '/api/users',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    token,
+  );
 }
 
 export async function apiUpdateUser(
   id: string,
   patch: Partial<Pick<UserProfile, 'name' | 'role' | 'loc' | 'active' | 'password'>>,
+  token: string | null,
 ) {
-  return jsonRequest<{ ok: true; user: UserProfile }>(`/api/users/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
+  return jsonRequest<{ ok: true; user: UserProfile }>(
+    `/api/users/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+    token,
+  );
 }
 
-export async function apiDeleteUser(id: string) {
-  return jsonRequest<{ ok: true }>(`/api/users/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+export async function apiDeleteUser(id: string, token: string | null) {
+  return jsonRequest<{ ok: true }>(
+    `/api/users/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+    token,
+  );
 }
 
 export async function apiLogin(email: string, password: string) {
-  return jsonRequest<{ ok: true; user: UserProfile }>('/api/auth/login', {
+  return jsonRequest<{ ok: true; user: UserProfile; token: string }>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function apiBootstrapAdmin(name: string, email: string, password: string) {
+  return jsonRequest<{ ok: true; user: UserProfile; token: string }>('/api/auth/bootstrap', {
+    method: 'POST',
+    body: JSON.stringify({ name, email, password }),
   });
 }

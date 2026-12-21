@@ -5,6 +5,7 @@ const LOCATIONS = ['ALABANG', 'CDO', 'DAVAO', 'CEBU', 'PAGADIAN'] as const;
 const ROLES = ['admin', 'encoder', 'viewer'] as const;
 const SYNC_STATUSES = ['pending', 'synced', 'failed'] as const;
 const LOG_STATUSES = ['OK', 'BLOCKED', 'WARN', 'ERROR'] as const;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 type LocationCode = (typeof LOCATIONS)[number];
 type UserRole = (typeof ROLES)[number];
@@ -31,6 +32,12 @@ interface PublicUser {
   active: boolean;
   loc: LocationCode | '';
   createdAt: number;
+}
+
+interface SessionPayload {
+  uid: string;
+  role: UserRole;
+  exp: number;
 }
 
 interface ScanRow {
@@ -127,6 +134,30 @@ function safeDecode(segment: string): string {
   }
 }
 
+function sanitizeForLog(text: string): string {
+  const secret = (process.env.SUPABASE_SECRET_KEY || '').trim();
+  const sessionSecret = (process.env.SESSION_SECRET || '').trim();
+  let out = text;
+  if (secret) out = out.split(secret).join('[REDACTED]');
+  if (sessionSecret) out = out.split(sessionSecret).join('[REDACTED]');
+  out = out
+    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9_-]+/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED]');
+  return out.slice(0, 500);
+}
+
+function logSupabaseError(context: string, err: unknown): void {
+  const e = (err ?? {}) as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown };
+  console.error('[supabase-api]', {
+    context,
+    code: String(e.code ?? ''),
+    message: sanitizeForLog(String(e.message ?? '')),
+    details: sanitizeForLog(String(e.details ?? '')),
+    hint: sanitizeForLog(String(e.hint ?? '')),
+  });
+}
+
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -146,6 +177,66 @@ function verifyPassword(password: string, storedHash: string): boolean {
     return crypto.timingSafeEqual(actual, expected);
   } catch {
     return false;
+  }
+}
+
+function getSigningKey(): Buffer | null {
+  const explicit = (process.env.SESSION_SECRET || '').trim();
+  if (explicit) {
+    return crypto.createHash('sha256').update(explicit).digest();
+  }
+  const secretKey = (process.env.SUPABASE_SECRET_KEY || '').trim();
+  if (!secretKey) return null;
+  // Derive a stateless HMAC key deterministically from the server-only secret key
+  // so signed sessions stay valid across serverless Netlify Function cold starts.
+  return crypto.createHmac('sha256', secretKey).update('vin-cycle-count-session-v1').digest();
+}
+
+function issueSessionToken(user: StoredUser): string {
+  const key = getSigningKey();
+  if (!key) {
+    throw new Error('Missing server signing key.');
+  }
+  const payload: SessionPayload = {
+    uid: user.id,
+    role: user.role,
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', key).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifySessionToken(authHeader: string | null | undefined): SessionPayload | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
+  const encoded = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  const key = getSigningKey();
+  if (!key) return null;
+
+  try {
+    const expectedSig = crypto.createHmac('sha256', key).update(encoded).digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<SessionPayload>;
+    if (
+      typeof payload.uid !== 'string' ||
+      !payload.uid ||
+      !isRole(payload.role) ||
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return { uid: payload.uid, role: payload.role, exp: payload.exp };
+  } catch {
+    return null;
   }
 }
 
@@ -177,11 +268,33 @@ function isBlockedHostname(hostname: string): boolean {
   return false;
 }
 
+/**
+ * Custom fetch wrapper guaranteeing Supabase's secret key is sent ONLY in the
+ * `apikey` header and NEVER in the `Authorization` header.
+ */
+export function createSecretKeyFetch(secretKey: string, baseFetch: typeof fetch = fetch): typeof fetch {
+  return (input, init) => {
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers.set(key, value);
+      });
+    }
+    headers.set('apikey', secretKey);
+    headers.delete('authorization');
+    headers.delete('Authorization');
+    return baseFetch(input, { ...init, headers });
+  };
+}
+
 function getSupabaseClient(): { client: SupabaseClient } | { code: 'not_configured'; message: string } {
   const rawUrl = (process.env.SUPABASE_URL || '').trim();
-  const anonKey = (process.env.SUPABASE_ANON_KEY || '').trim();
-  if (!rawUrl || !anonKey) {
-    return { code: 'not_configured', message: 'SUPABASE_URL or SUPABASE_ANON_KEY is not configured.' };
+  const secretKey = (process.env.SUPABASE_SECRET_KEY || '').trim();
+  if (!rawUrl || !secretKey) {
+    return {
+      code: 'not_configured',
+      message: 'SUPABASE_URL or SUPABASE_SECRET_KEY is not configured.',
+    };
   }
   let parsed: URL;
   try {
@@ -195,13 +308,15 @@ function getSupabaseClient(): { client: SupabaseClient } | { code: 'not_configur
   if (isBlockedHostname(parsed.hostname)) {
     return { code: 'not_configured', message: 'SUPABASE_URL host is not permitted.' };
   }
-  const client = createClient(parsed.origin, anonKey, {
+  const client = createClient(parsed.origin, secretKey, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: createSecretKeyFetch(secretKey) },
   });
   return { client };
 }
 
-function mapSupabaseError(err: unknown): { status: number; code: string; message: string } {
+function mapSupabaseError(context: string, err: unknown): { status: number; code: string; message: string } {
+  logSupabaseError(context, err);
   const e = (err ?? {}) as { code?: string; message?: string };
   const code = String(e.code || '');
   const msg = String(e.message || '');
@@ -213,11 +328,11 @@ function mapSupabaseError(err: unknown): { status: number; code: string; message
       message: 'Connected to Supabase, but the app tables are not created yet. Run supabase/schema.sql in your Supabase SQL Editor.',
     };
   }
-  if (code === '42501' || code === 'PGRST301' || /invalid api key|jwt|unauthorized|permission denied/i.test(msg)) {
+  if (code === '42501' || code === 'PGRST301' || /invalid api key|jwt|unauthorized|permission denied|forbidden/i.test(msg)) {
     return {
       status: 401,
       code: 'auth_error',
-      message: 'Supabase rejected the request. Check your SUPABASE_ANON_KEY and table policies.',
+      message: 'Supabase rejected the request. Check SUPABASE_SECRET_KEY and run the updated supabase/schema.sql permissions.',
     };
   }
   if (code === '23505') {
@@ -241,9 +356,8 @@ function mapSupabaseError(err: unknown): { status: number; code: string; message
   };
 }
 
-function clientError(err: unknown): ApiResult {
-  const mapped = mapSupabaseError(err);
-  console.error('[supabase-api]', mapped.code);
+function clientError(context: string, err: unknown): ApiResult {
+  const mapped = mapSupabaseError(context, err);
   return { status: mapped.status, body: { ok: false, code: mapped.code, message: mapped.message } };
 }
 
@@ -287,6 +401,61 @@ function normalizeCatalog(raw: unknown): UnitCatalog {
   return { models: clean(obj.models), colors: clean(obj.colors) };
 }
 
+async function requireActiveUser(
+  client: SupabaseClient,
+  authHeader: string | null | undefined,
+): Promise<{ user: StoredUser } | { result: ApiResult }> {
+  const session = verifySessionToken(authHeader);
+  if (!session) {
+    return {
+      result: {
+        status: 401,
+        body: {
+          ok: false,
+          code: 'unauthorized',
+          message: 'Please sign in with your server account to continue.',
+        },
+      },
+    };
+  }
+  const users = await readConfig<StoredUser[]>(client, 'users', []);
+  const user = Array.isArray(users) ? users.find((u) => u.id === session.uid) : undefined;
+  if (!user || !user.active) {
+    return {
+      result: {
+        status: 401,
+        body: {
+          ok: false,
+          code: 'unauthorized',
+          message: 'Your session is no longer valid. Please sign in again.',
+        },
+      },
+    };
+  }
+  return { user };
+}
+
+async function requireAdmin(
+  client: SupabaseClient,
+  authHeader: string | null | undefined,
+): Promise<{ user: StoredUser } | { result: ApiResult }> {
+  const auth = await requireActiveUser(client, authHeader);
+  if ('result' in auth) return auth;
+  if (auth.user.role !== 'admin') {
+    return {
+      result: {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'forbidden',
+          message: 'Administrator access is required for this action.',
+        },
+      },
+    };
+  }
+  return auth;
+}
+
 /**
  * Strips any `/api` or `/.netlify/functions/api` prefix and trailing slashes
  * so routes behave identically on Express, Netlify redirects, and direct function URLs.
@@ -303,6 +472,7 @@ export async function handleApiRequest(
   rawMethod: string,
   rawPathname: string,
   body: unknown,
+  authHeader?: string | null,
 ): Promise<ApiResult> {
   const method = rawMethod.toUpperCase();
   const subpath = normalizeApiSubpath(rawPathname);
@@ -317,6 +487,7 @@ export async function handleApiRequest(
           configured: false,
           connected: false,
           schemaReady: false,
+          needsBootstrap: false,
           code: clientResult.code,
           message: clientResult.message,
         },
@@ -324,12 +495,12 @@ export async function handleApiRequest(
     }
 
     try {
-      const { count, error } = await clientResult.client
-        .from('vin_scans')
-        .select('id', { count: 'exact' })
-        .limit(1);
-      if (error) {
-        const mapped = mapSupabaseError(error);
+      const [scansRes, usersRes] = await Promise.all([
+        clientResult.client.from('vin_scans').select('id', { count: 'exact' }).limit(1),
+        clientResult.client.from('vin_app_config').select('value').eq('key', 'users').maybeSingle(),
+      ]);
+      if (scansRes.error) {
+        const mapped = mapSupabaseError('GET /supabase/status vin_scans', scansRes.error);
         const reachable = mapped.code === 'schema_missing';
         return {
           status: 200,
@@ -337,29 +508,48 @@ export async function handleApiRequest(
             configured: true,
             connected: reachable,
             schemaReady: false,
+            needsBootstrap: false,
             code: mapped.code,
             message: mapped.message,
           },
         };
       }
+      if (usersRes.error) {
+        const mapped = mapSupabaseError('GET /supabase/status vin_app_config', usersRes.error);
+        const reachable = mapped.code === 'schema_missing';
+        return {
+          status: 200,
+          body: {
+            configured: true,
+            connected: reachable,
+            schemaReady: false,
+            needsBootstrap: false,
+            code: mapped.code,
+            message: mapped.message,
+          },
+        };
+      }
+      const existingUsers = Array.isArray(usersRes.data?.value) ? usersRes.data.value : [];
       return {
         status: 200,
         body: {
           configured: true,
           connected: true,
           schemaReady: true,
-          scanCount: count ?? 0,
+          needsBootstrap: existingUsers.length === 0,
+          scanCount: scansRes.count ?? 0,
           message: 'Connected to Supabase.',
         },
       };
     } catch (err) {
-      const mapped = mapSupabaseError(err);
+      const mapped = mapSupabaseError('GET /supabase/status', err);
       return {
         status: 200,
         body: {
           configured: true,
           connected: false,
           schemaReady: false,
+          needsBootstrap: false,
           code: mapped.code,
           message: mapped.message,
         },
@@ -376,13 +566,99 @@ export async function handleApiRequest(
     return { client: res.client };
   };
 
-  // --- GET /api/workspace ---
+  // --- POST /api/auth/bootstrap (one-time first Administrator creation when DB has zero users) ---
+  if (method === 'POST' && subpath === '/auth/bootstrap') {
+    const conn = getClient();
+    if ('result' in conn) return conn.result;
+    const { client } = conn;
+
+    const r = (body ?? {}) as Record<string, unknown>;
+    const name = str(r.name, 120);
+    const email = str(r.email, 160).toLowerCase();
+    const password = typeof r.password === 'string' ? r.password : '';
+    if (!name || !email.includes('@')) {
+      return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid name and email are required.' } };
+    }
+    if (password.length < 8) {
+      return { status: 400, body: { ok: false, code: 'invalid', message: 'Password must be at least 8 characters.' } };
+    }
+
+    try {
+      const existing = await readConfig<StoredUser[]>(client, 'users', []);
+      if (Array.isArray(existing) && existing.length > 0) {
+        return {
+          status: 409,
+          body: { ok: false, code: 'already_initialized', message: 'An Administrator account already exists. Please sign in.' },
+        };
+      }
+      const adminUser: StoredUser = {
+        id: `usr_${crypto.randomUUID()}`,
+        name,
+        email,
+        passwordHash: hashPassword(password),
+        role: 'admin',
+        active: true,
+        loc: '',
+        createdAt: Date.now(),
+      };
+      await writeConfig(client, 'users', [adminUser]);
+      const token = issueSessionToken(adminUser);
+      return { status: 201, body: { ok: true, user: toPublicUser(adminUser), token } };
+    } catch (err) {
+      return clientError('POST /auth/bootstrap', err);
+    }
+  }
+
+  // --- POST /api/auth/login (server-side scrypt verification + signed session token) ---
+  if (method === 'POST' && subpath === '/auth/login') {
+    const conn = getClient();
+    if ('result' in conn) return conn.result;
+    const { client } = conn;
+
+    const email = str((body as { email?: unknown } | null)?.email, 160).toLowerCase();
+    const password = typeof (body as { password?: unknown } | null)?.password === 'string'
+      ? (body as { password: string }).password
+      : '';
+
+    try {
+      const users = await readConfig<StoredUser[]>(client, 'users', []);
+      const target = users.find((u) => u.email.toLowerCase() === email);
+      if (!target) {
+        return { status: 401, body: { ok: false, message: 'No account found with that email.' } };
+      }
+      if (!target.active) {
+        return { status: 403, body: { ok: false, message: 'This account is deactivated. Contact an administrator.' } };
+      }
+      if (!target.passwordHash) {
+        return {
+          status: 401,
+          body: {
+            ok: false,
+            code: 'password_required',
+            message: 'This account has no password set on the server. Set a password before signing in.',
+          },
+        };
+      }
+      if (!verifyPassword(password, target.passwordHash)) {
+        return { status: 401, body: { ok: false, message: 'Incorrect password.' } };
+      }
+      const token = issueSessionToken(target);
+      return { status: 200, body: { ok: true, user: toPublicUser(target), token } };
+    } catch (err) {
+      return clientError('POST /auth/login', err);
+    }
+  }
+
+  // --- GET /api/workspace (Pull — Administrator verified on server) ---
   if (method === 'GET' && subpath === '/workspace') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
     try {
+      const auth = await requireAdmin(client, authHeader);
+      if ('result' in auth) return auth.result;
+
       const [scansRes, refsRes, dupsRes, logsRes, storedUsers, refMeta, catalog] = await Promise.all([
         client.from('vin_scans').select('*').order('at', { ascending: false }).limit(10000),
         client.from('vin_refs').select('*').limit(20000),
@@ -456,93 +732,96 @@ export async function handleApiRequest(
         },
       };
     } catch (err) {
-      return clientError(err);
+      return clientError('GET /workspace', err);
     }
   }
 
-  // --- POST /api/workspace/replace ---
+  // --- POST /api/workspace/replace (Push — Administrator verified on server) ---
   if (method === 'POST' && subpath === '/workspace/replace') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
-    const payload = (body ?? {}) as Record<string, unknown>;
-    const rawScans = Array.isArray(payload.scans) ? payload.scans : [];
-    const rawRefs = Array.isArray(payload.refs) ? payload.refs : [];
-    const rawDups = Array.isArray(payload.dups) ? payload.dups : [];
-    const rawLogs = Array.isArray(payload.logs) ? payload.logs : [];
-    const rawUsers = Array.isArray(payload.users) ? payload.users : null;
-    const rawSettings = (payload.settings ?? {}) as { refs?: unknown; catalog?: unknown };
-
-    const scans: ScanRow[] = [];
-    const seenScans = new Set<string>();
-    for (const item of rawScans.slice(0, 10000)) {
-      const r = (item ?? {}) as Record<string, unknown>;
-      const id = normVin(r.id);
-      if (!id || id.length < 5 || !isLocation(r.loc) || seenScans.has(id)) continue;
-      seenScans.add(id);
-      scans.push({
-        id,
-        loc: r.loc,
-        model: str(r.model, 120),
-        color: str(r.color, 120),
-        wh: str(r.wh, 120),
-        lot: str(r.lot, 120),
-        rem: str(r.rem, 500),
-        scanned_by: str(r.by, 120) || 'Operator',
-        at: num(r.at),
-        sync: isSyncStatus(r.sync) ? r.sync : 'synced',
-      });
-    }
-
-    const refs: RefRow[] = [];
-    const seenRefs = new Set<string>();
-    for (const item of rawRefs.slice(0, 20000)) {
-      const r = (item ?? {}) as Record<string, unknown>;
-      const id = normVin(r.id);
-      if (!id || !isLocation(r.loc)) continue;
-      const key = `${r.loc}|${id}`;
-      if (seenRefs.has(key)) continue;
-      seenRefs.add(key);
-      refs.push({
-        loc: r.loc,
-        id,
-        model: str(r.model, 120),
-        color: str(r.color, 120),
-      });
-    }
-
-    const dups: DupRow[] = [];
-    for (const item of rawDups.slice(0, 500)) {
-      const r = (item ?? {}) as Record<string, unknown>;
-      const id = str(r.id, 120);
-      const vin = normVin(r.vin);
-      if (!id || !vin || !isLocation(r.loc)) continue;
-      dups.push({
-        id,
-        vin,
-        attempted_by: str(r.by, 120) || 'Operator',
-        at: num(r.at),
-        loc: r.loc,
-      });
-    }
-
-    const logs: LogRow[] = [];
-    for (const item of rawLogs.slice(0, 500)) {
-      const r = (item ?? {}) as Record<string, unknown>;
-      const id = str(r.id, 120);
-      if (!id) continue;
-      logs.push({
-        id,
-        actor: str(r.user, 120) || 'System',
-        act: str(r.act, 200) || 'Activity',
-        vin: str(r.vin, 120),
-        status: isLogStatus(r.status) ? r.status : 'OK',
-        at: num(r.at),
-      });
-    }
-
     try {
+      const auth = await requireAdmin(client, authHeader);
+      if ('result' in auth) return auth.result;
+
+      const payload = (body ?? {}) as Record<string, unknown>;
+      const rawScans = Array.isArray(payload.scans) ? payload.scans : [];
+      const rawRefs = Array.isArray(payload.refs) ? payload.refs : [];
+      const rawDups = Array.isArray(payload.dups) ? payload.dups : [];
+      const rawLogs = Array.isArray(payload.logs) ? payload.logs : [];
+      const rawUsers = Array.isArray(payload.users) ? payload.users : null;
+      const rawSettings = (payload.settings ?? {}) as { refs?: unknown; catalog?: unknown };
+
+      const scans: ScanRow[] = [];
+      const seenScans = new Set<string>();
+      for (const item of rawScans.slice(0, 10000)) {
+        const r = (item ?? {}) as Record<string, unknown>;
+        const id = normVin(r.id);
+        if (!id || id.length < 5 || !isLocation(r.loc) || seenScans.has(id)) continue;
+        seenScans.add(id);
+        scans.push({
+          id,
+          loc: r.loc,
+          model: str(r.model, 120),
+          color: str(r.color, 120),
+          wh: str(r.wh, 120),
+          lot: str(r.lot, 120),
+          rem: str(r.rem, 500),
+          scanned_by: str(r.by, 120) || 'Operator',
+          at: num(r.at),
+          sync: isSyncStatus(r.sync) ? r.sync : 'synced',
+        });
+      }
+
+      const refs: RefRow[] = [];
+      const seenRefs = new Set<string>();
+      for (const item of rawRefs.slice(0, 20000)) {
+        const r = (item ?? {}) as Record<string, unknown>;
+        const id = normVin(r.id);
+        if (!id || !isLocation(r.loc)) continue;
+        const key = `${r.loc}|${id}`;
+        if (seenRefs.has(key)) continue;
+        seenRefs.add(key);
+        refs.push({
+          loc: r.loc,
+          id,
+          model: str(r.model, 120),
+          color: str(r.color, 120),
+        });
+      }
+
+      const dups: DupRow[] = [];
+      for (const item of rawDups.slice(0, 500)) {
+        const r = (item ?? {}) as Record<string, unknown>;
+        const id = str(r.id, 120);
+        const vin = normVin(r.vin);
+        if (!id || !vin || !isLocation(r.loc)) continue;
+        dups.push({
+          id,
+          vin,
+          attempted_by: str(r.by, 120) || 'Operator',
+          at: num(r.at),
+          loc: r.loc,
+        });
+      }
+
+      const logs: LogRow[] = [];
+      for (const item of rawLogs.slice(0, 500)) {
+        const r = (item ?? {}) as Record<string, unknown>;
+        const id = str(r.id, 120);
+        if (!id) continue;
+        logs.push({
+          id,
+          actor: str(r.user, 120) || 'System',
+          act: str(r.act, 200) || 'Activity',
+          vin: str(r.vin, 120),
+          status: isLogStatus(r.status) ? r.status : 'OK',
+          at: num(r.at),
+        });
+      }
+
       const delResults = await Promise.all([
         client.from('vin_scans').delete().neq('id', ''),
         client.from('vin_refs').delete().neq('id', ''),
@@ -594,9 +873,11 @@ export async function handleApiRequest(
             createdAt: num(r.createdAt),
           });
         }
-        if (nextUsers.length > 0) {
-          await writeConfig(client, 'users', nextUsers);
+        // Always ensure the authenticated admin executing the push stays an active admin
+        if (!nextUsers.some((u) => u.id === auth.user.id && u.role === 'admin' && u.active)) {
+          nextUsers.unshift(auth.user);
         }
+        await writeConfig(client, 'users', nextUsers);
       }
 
       const refMeta =
@@ -617,52 +898,64 @@ export async function handleApiRequest(
         },
       };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /workspace/replace', err);
     }
   }
 
-  // --- POST /api/scans ---
+  // --- POST /api/scans (Admin or Encoder) ---
   if (method === 'POST' && subpath === '/scans') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
-    const r = (body ?? {}) as Record<string, unknown>;
-    const id = normVin(r.id);
-    if (id.length < 5 || !isLocation(r.loc)) {
-      return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN and location are required.' } };
-    }
-
-    const row: ScanRow = {
-      id,
-      loc: r.loc,
-      model: str(r.model, 120),
-      color: str(r.color, 120),
-      wh: str(r.wh, 120),
-      lot: str(r.lot, 120),
-      rem: str(r.rem, 500),
-      scanned_by: str(r.by, 120) || 'Operator',
-      at: num(r.at),
-      sync: isSyncStatus(r.sync) ? r.sync : 'synced',
-    };
-
     try {
+      const auth = await requireActiveUser(client, authHeader);
+      if ('result' in auth) return auth.result;
+      if (auth.user.role !== 'admin' && auth.user.role !== 'encoder') {
+        return { status: 403, body: { ok: false, code: 'forbidden', message: 'Your role cannot record scans.' } };
+      }
+
+      const r = (body ?? {}) as Record<string, unknown>;
+      const id = normVin(r.id);
+      if (id.length < 5 || !isLocation(r.loc)) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN and location are required.' } };
+      }
+      if (auth.user.role !== 'admin' && auth.user.loc !== r.loc) {
+        return { status: 403, body: { ok: false, code: 'forbidden', message: 'You can only scan for your assigned location.' } };
+      }
+
+      const row: ScanRow = {
+        id,
+        loc: r.loc,
+        model: str(r.model, 120),
+        color: str(r.color, 120),
+        wh: str(r.wh, 120),
+        lot: str(r.lot, 120),
+        rem: str(r.rem, 500),
+        scanned_by: auth.user.name,
+        at: num(r.at),
+        sync: isSyncStatus(r.sync) ? r.sync : 'synced',
+      };
+
       const { error } = await client.from('vin_scans').insert(row);
       if (error) throw error;
       return { status: 201, body: { ok: true, id: row.id } };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /scans', err);
     }
   }
 
-  // --- POST /api/scans/mark-synced ---
+  // --- POST /api/scans/mark-synced (Admin) ---
   if (method === 'POST' && subpath === '/scans/mark-synced') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
-    const rawLoc = (body as { loc?: unknown } | null)?.loc;
     try {
+      const auth = await requireAdmin(client, authHeader);
+      if ('result' in auth) return auth.result;
+
+      const rawLoc = (body as { loc?: unknown } | null)?.loc;
       let query = client.from('vin_scans').update({ sync: 'synced' }).neq('sync', 'synced');
       if (rawLoc && isLocation(rawLoc)) {
         query = query.eq('loc', rawLoc);
@@ -671,11 +964,11 @@ export async function handleApiRequest(
       if (error) throw error;
       return { status: 200, body: { ok: true } };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /scans/mark-synced', err);
     }
   }
 
-  // --- PATCH / DELETE /api/scans/:vin ---
+  // --- PATCH / DELETE /api/scans/:vin (Admin) ---
   const scanMatch = /^\/scans\/([^/]+)$/.exec(subpath);
   if (scanMatch) {
     const conn = getClient();
@@ -684,52 +977,64 @@ export async function handleApiRequest(
     const vin = normVin(safeDecode(scanMatch[1]));
 
     if (method === 'PATCH') {
-      const sync = (body as { sync?: unknown } | null)?.sync;
-      if (!vin || !isSyncStatus(sync)) {
-        return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN and sync status required.' } };
-      }
       try {
+        const auth = await requireAdmin(client, authHeader);
+        if ('result' in auth) return auth.result;
+
+        const sync = (body as { sync?: unknown } | null)?.sync;
+        if (!vin || !isSyncStatus(sync)) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN and sync status required.' } };
+        }
         const { error } = await client.from('vin_scans').update({ sync }).eq('id', vin);
         if (error) throw error;
         return { status: 200, body: { ok: true } };
       } catch (err) {
-        return clientError(err);
+        return clientError('PATCH /scans/:vin', err);
       }
     }
 
     if (method === 'DELETE') {
-      if (!vin) {
-        return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN required.' } };
-      }
       try {
+        const auth = await requireAdmin(client, authHeader);
+        if ('result' in auth) return auth.result;
+
+        if (!vin) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN required.' } };
+        }
         const { error } = await client.from('vin_scans').delete().eq('id', vin);
         if (error) throw error;
         return { status: 200, body: { ok: true } };
       } catch (err) {
-        return clientError(err);
+        return clientError('DELETE /scans/:vin', err);
       }
     }
   }
 
-  // --- POST /api/dups ---
+  // --- POST /api/dups (Admin or Encoder) ---
   if (method === 'POST' && subpath === '/dups') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
-    const r = (body ?? {}) as Record<string, unknown>;
-    const id = str(r.id, 120);
-    const vin = normVin(r.vin);
-    if (!id || !vin || !isLocation(r.loc)) {
-      return { status: 400, body: { ok: false, code: 'invalid', message: 'Invalid duplicate record.' } };
-    }
-
     try {
+      const auth = await requireActiveUser(client, authHeader);
+      if ('result' in auth) return auth.result;
+      if (auth.user.role !== 'admin' && auth.user.role !== 'encoder') {
+        return { status: 403, body: { ok: false, code: 'forbidden', message: 'Your role cannot record duplicate attempts.' } };
+      }
+
+      const r = (body ?? {}) as Record<string, unknown>;
+      const id = str(r.id, 120);
+      const vin = normVin(r.vin);
+      if (!id || !vin || !isLocation(r.loc)) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: 'Invalid duplicate record.' } };
+      }
+
       const { error } = await client.from('vin_dups').upsert(
         {
           id,
           vin,
-          attempted_by: str(r.by, 120) || 'Operator',
+          attempted_by: auth.user.name,
           at: num(r.at),
           loc: r.loc,
         },
@@ -738,27 +1043,30 @@ export async function handleApiRequest(
       if (error) throw error;
       return { status: 201, body: { ok: true } };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /dups', err);
     }
   }
 
-  // --- POST /api/logs ---
+  // --- POST /api/logs (Any active user) ---
   if (method === 'POST' && subpath === '/logs') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
-    const r = (body ?? {}) as Record<string, unknown>;
-    const id = str(r.id, 120);
-    if (!id) {
-      return { status: 400, body: { ok: false, code: 'invalid', message: 'Invalid log entry.' } };
-    }
-
     try {
+      const auth = await requireActiveUser(client, authHeader);
+      if ('result' in auth) return auth.result;
+
+      const r = (body ?? {}) as Record<string, unknown>;
+      const id = str(r.id, 120);
+      if (!id) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: 'Invalid log entry.' } };
+      }
+
       const { error } = await client.from('vin_logs').upsert(
         {
           id,
-          actor: str(r.user, 120) || 'System',
+          actor: auth.user.name,
           act: str(r.act, 200) || 'Activity',
           vin: str(r.vin, 120),
           status: isLogStatus(r.status) ? r.status : 'OK',
@@ -769,11 +1077,11 @@ export async function handleApiRequest(
       if (error) throw error;
       return { status: 201, body: { ok: true } };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /logs', err);
     }
   }
 
-  // --- PUT / DELETE /api/refs/:loc ---
+  // --- PUT / DELETE /api/refs/:loc (Admin) ---
   const refMatch = /^\/refs\/([^/]+)$/.exec(subpath);
   if (refMatch) {
     const conn = getClient();
@@ -786,24 +1094,27 @@ export async function handleApiRequest(
     }
 
     if (method === 'PUT') {
-      const payload = (body ?? {}) as { items?: unknown; meta?: unknown };
-      const rawItems = Array.isArray(payload.items) ? payload.items : [];
-      const seen = new Set<string>();
-      const rows: RefRow[] = [];
-      for (const item of rawItems.slice(0, 20000)) {
-        const r = (item ?? {}) as Record<string, unknown>;
-        const id = normVin(r.id);
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        rows.push({
-          loc,
-          id,
-          model: str(r.model, 120),
-          color: str(r.color, 120),
-        });
-      }
-
       try {
+        const auth = await requireAdmin(client, authHeader);
+        if ('result' in auth) return auth.result;
+
+        const payload = (body ?? {}) as { items?: unknown; meta?: unknown };
+        const rawItems = Array.isArray(payload.items) ? payload.items : [];
+        const seen = new Set<string>();
+        const rows: RefRow[] = [];
+        for (const item of rawItems.slice(0, 20000)) {
+          const r = (item ?? {}) as Record<string, unknown>;
+          const id = normVin(r.id);
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          rows.push({
+            loc,
+            id,
+            model: str(r.model, 120),
+            color: str(r.color, 120),
+          });
+        }
+
         const { error: delErr } = await client.from('vin_refs').delete().eq('loc', loc);
         if (delErr) throw delErr;
         for (const batch of chunk(rows)) {
@@ -818,7 +1129,7 @@ export async function handleApiRequest(
           [loc]: {
             file: str(meta.file, 200),
             at: num(meta.at),
-            by: str(meta.by, 120),
+            by: auth.user.name,
             dups: Array.isArray(meta.dups) ? meta.dups.slice(0, 200).map((d) => normVin(d)) : [],
             totalRows: num(meta.totalRows, rows.length),
             uniqueCount: rows.length,
@@ -827,12 +1138,15 @@ export async function handleApiRequest(
 
         return { status: 200, body: { ok: true, count: rows.length } };
       } catch (err) {
-        return clientError(err);
+        return clientError('PUT /refs/:loc', err);
       }
     }
 
     if (method === 'DELETE') {
       try {
+        const auth = await requireAdmin(client, authHeader);
+        if ('result' in auth) return auth.result;
+
         const { error } = await client.from('vin_refs').delete().eq('loc', loc);
         if (error) throw error;
         const currentMeta = await readConfig<Partial<Record<LocationCode, RefMeta>>>(client, 'ref_meta', {});
@@ -841,18 +1155,21 @@ export async function handleApiRequest(
         await writeConfig(client, 'ref_meta', nextMeta);
         return { status: 200, body: { ok: true } };
       } catch (err) {
-        return clientError(err);
+        return clientError('DELETE /refs/:loc', err);
       }
     }
   }
 
-  // --- POST /api/inventory/clear ---
+  // --- POST /api/inventory/clear (Admin) ---
   if (method === 'POST' && subpath === '/inventory/clear') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
     try {
+      const auth = await requireAdmin(client, authHeader);
+      if ('result' in auth) return auth.result;
+
       const delResults = await Promise.all([
         client.from('vin_scans').delete().neq('id', ''),
         client.from('vin_refs').delete().neq('id', ''),
@@ -865,46 +1182,52 @@ export async function handleApiRequest(
       await writeConfig(client, 'ref_meta', {});
       return { status: 200, body: { ok: true } };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /inventory/clear', err);
     }
   }
 
-  // --- PUT /api/catalog ---
+  // --- PUT /api/catalog (Admin) ---
   if (method === 'PUT' && subpath === '/catalog') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
     try {
+      const auth = await requireAdmin(client, authHeader);
+      if ('result' in auth) return auth.result;
+
       const catalog = normalizeCatalog(body);
       await writeConfig(client, 'catalog', catalog);
       return { status: 200, body: { ok: true, catalog } };
     } catch (err) {
-      return clientError(err);
+      return clientError('PUT /catalog', err);
     }
   }
 
-  // --- POST /api/users ---
+  // --- POST /api/users (Admin) ---
   if (method === 'POST' && subpath === '/users') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
-    const r = (body ?? {}) as Record<string, unknown>;
-    const id = str(r.id, 120);
-    const name = str(r.name, 120);
-    const email = str(r.email, 160).toLowerCase();
-    const password = typeof r.password === 'string' ? r.password : '';
-    const loc = r.loc === '' ? '' : isLocation(r.loc) ? r.loc : '';
-
-    if (!id || !name || !email.includes('@') || !isRole(r.role)) {
-      return { status: 400, body: { ok: false, code: 'invalid', message: 'Invalid user details.' } };
-    }
-    if (password && password.length < 8) {
-      return { status: 400, body: { ok: false, code: 'invalid', message: 'Password must be at least 8 characters.' } };
-    }
-
     try {
+      const auth = await requireAdmin(client, authHeader);
+      if ('result' in auth) return auth.result;
+
+      const r = (body ?? {}) as Record<string, unknown>;
+      const id = str(r.id, 120);
+      const name = str(r.name, 120);
+      const email = str(r.email, 160).toLowerCase();
+      const password = typeof r.password === 'string' ? r.password : '';
+      const loc = r.loc === '' ? '' : isLocation(r.loc) ? r.loc : '';
+
+      if (!id || !name || !email.includes('@') || !isRole(r.role)) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: 'Invalid user details.' } };
+      }
+      if (password.length < 8) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: 'Password must be at least 8 characters.' } };
+      }
+
       const users = await readConfig<StoredUser[]>(client, 'users', []);
       if (users.some((u) => u.email.toLowerCase() === email)) {
         return { status: 409, body: { ok: false, code: 'duplicate', message: 'A user with this email already exists.' } };
@@ -913,7 +1236,7 @@ export async function handleApiRequest(
         id,
         name,
         email,
-        passwordHash: password ? hashPassword(password) : undefined,
+        passwordHash: hashPassword(password),
         role: r.role,
         active: true,
         loc,
@@ -922,11 +1245,11 @@ export async function handleApiRequest(
       await writeConfig(client, 'users', [...users, next]);
       return { status: 201, body: { ok: true, user: toPublicUser(next) } };
     } catch (err) {
-      return clientError(err);
+      return clientError('POST /users', err);
     }
   }
 
-  // --- PATCH / DELETE /api/users/:id ---
+  // --- PATCH / DELETE /api/users/:id (Admin) ---
   const userMatch = /^\/users\/([^/]+)$/.exec(subpath);
   if (userMatch) {
     const conn = getClient();
@@ -935,8 +1258,11 @@ export async function handleApiRequest(
     const id = str(safeDecode(userMatch[1]), 120);
 
     if (method === 'PATCH') {
-      const patch = (body ?? {}) as Record<string, unknown>;
       try {
+        const auth = await requireAdmin(client, authHeader);
+        if ('result' in auth) return auth.result;
+
+        const patch = (body ?? {}) as Record<string, unknown>;
         const users = await readConfig<StoredUser[]>(client, 'users', []);
         const idx = users.findIndex((u) => u.id === id);
         if (idx === -1) {
@@ -950,9 +1276,7 @@ export async function handleApiRequest(
 
         let nextPasswordHash = target.passwordHash;
         if (patch.password !== undefined) {
-          if (patch.password === '' || patch.password === null) {
-            nextPasswordHash = undefined;
-          } else if (typeof patch.password === 'string' && patch.password.length >= 8) {
+          if (typeof patch.password === 'string' && patch.password.length >= 8) {
             nextPasswordHash = hashPassword(patch.password);
           } else {
             return { status: 400, body: { ok: false, code: 'invalid', message: 'Password must be at least 8 characters.' } };
@@ -977,12 +1301,15 @@ export async function handleApiRequest(
         await writeConfig(client, 'users', nextUsers);
         return { status: 200, body: { ok: true, user: toPublicUser(updated) } };
       } catch (err) {
-        return clientError(err);
+        return clientError('PATCH /users/:id', err);
       }
     }
 
     if (method === 'DELETE') {
       try {
+        const auth = await requireAdmin(client, authHeader);
+        if ('result' in auth) return auth.result;
+
         const users = await readConfig<StoredUser[]>(client, 'users', []);
         const target = users.find((u) => u.id === id);
         if (!target) {
@@ -994,37 +1321,8 @@ export async function handleApiRequest(
         await writeConfig(client, 'users', users.filter((u) => u.id !== id));
         return { status: 200, body: { ok: true } };
       } catch (err) {
-        return clientError(err);
+        return clientError('DELETE /users/:id', err);
       }
-    }
-  }
-
-  // --- POST /api/auth/login ---
-  if (method === 'POST' && subpath === '/auth/login') {
-    const conn = getClient();
-    if ('result' in conn) return conn.result;
-    const { client } = conn;
-
-    const email = str((body as { email?: unknown } | null)?.email, 160).toLowerCase();
-    const password = typeof (body as { password?: unknown } | null)?.password === 'string'
-      ? (body as { password: string }).password
-      : '';
-
-    try {
-      const users = await readConfig<StoredUser[]>(client, 'users', []);
-      const target = users.find((u) => u.email.toLowerCase() === email);
-      if (!target) {
-        return { status: 401, body: { ok: false, message: 'No account found with that email.' } };
-      }
-      if (!target.active) {
-        return { status: 403, body: { ok: false, message: 'This account is deactivated. Contact an administrator.' } };
-      }
-      if (target.passwordHash && !verifyPassword(password, target.passwordHash)) {
-        return { status: 401, body: { ok: false, message: 'Incorrect password.' } };
-      }
-      return { status: 200, body: { ok: true, user: toPublicUser(target) } };
-    } catch (err) {
-      return clientError(err);
     }
   }
 

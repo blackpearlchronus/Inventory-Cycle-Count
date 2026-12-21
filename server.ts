@@ -28,7 +28,7 @@ function buildApp() {
 
   // Delegate all /api/* routes to the same stateless Supabase handler used by Netlify Functions
   app.all('/api/*', async (req: Request, res: Response) => {
-    const result = await handleApiRequest(req.method, req.path, req.body);
+    const result = await handleApiRequest(req.method, req.path, req.body, req.get('authorization'));
     res.setHeader('Cache-Control', 'no-store');
     res.status(result.status).json(result.body);
   });

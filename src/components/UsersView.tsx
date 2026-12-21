@@ -52,6 +52,7 @@ interface UsersViewProps {
   onLoadSampleData: () => void;
   onClearInventoryData: () => void;
   supabaseStatus: SupabaseStatus | null;
+  hasServerSession: boolean;
   cloudBusy: boolean;
   onCheckSupabase: () => Promise<SupabaseStatus>;
   onPushSupabase: () => Promise<{ ok: true; message: string } | { ok: false; message: string }>;
@@ -75,6 +76,7 @@ export function UsersView({
   onLoadSampleData,
   onClearInventoryData,
   supabaseStatus,
+  hasServerSession,
   cloudBusy,
   onCheckSupabase,
   onPushSupabase,
@@ -200,14 +202,16 @@ export function UsersView({
 
           <div>
             <label htmlFor="cu-pw" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Password (optional)
+              Password{supabaseStatus?.schemaReady ? '' : ' (optional)'}
             </label>
             <input
               id="cu-pw"
-              type="text"
+              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              autoComplete="off"
+              required={Boolean(supabaseStatus?.schemaReady)}
+              minLength={supabaseStatus?.schemaReady ? 8 : undefined}
+              autoComplete="new-password"
               placeholder="8+ characters"
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100"
             />
@@ -656,7 +660,7 @@ export function UsersView({
 
           <button
             type="button"
-            disabled={cloudBusy || !supabaseStatus?.schemaReady}
+            disabled={cloudBusy || !supabaseStatus?.schemaReady || !hasServerSession}
             onClick={async () => {
               setCloudMsg(null);
               const res = await onPullSupabase();
@@ -694,7 +698,7 @@ export function UsersView({
           ) : (
             <button
               type="button"
-              disabled={cloudBusy || !supabaseStatus?.schemaReady}
+              disabled={cloudBusy || !supabaseStatus?.schemaReady || !hasServerSession}
               onClick={() => setConfirmPush(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white whitespace-nowrap disabled:opacity-50"
             >
@@ -703,6 +707,12 @@ export function UsersView({
             </button>
           )}
         </div>
+
+        {supabaseStatus?.schemaReady && !hasServerSession && (
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            Sign out and sign in with your Administrator password to verify your server session before using Pull or Push.
+          </p>
+        )}
 
         {cloudMsg && (
           <p

@@ -57,7 +57,9 @@ export default function App() {
     return (
       <LoginView
         users={store.state.users}
+        supabaseStatus={store.supabaseStatus}
         onSignIn={store.signInWithEmail}
+        onBootstrapAdmin={store.bootstrapFirstAdmin}
         onQuickSwitch={store.switchUser}
       />
     );
@@ -364,6 +366,7 @@ export default function App() {
               onLoadSampleData={store.loadSampleData}
               onClearInventoryData={store.clearInventoryData}
               supabaseStatus={store.supabaseStatus}
+              hasServerSession={store.hasServerSession}
               cloudBusy={store.cloudBusy}
               onCheckSupabase={store.checkSupabaseConnection}
               onPushSupabase={store.pushLocalToSupabase}

@@ -35,6 +35,11 @@ export default async function handler(request: Request): Promise<Response> {
     }
   }
 
-  const result = await handleApiRequest(method, url.pathname, parsedBody);
+  const result = await handleApiRequest(
+    method,
+    url.pathname,
+    parsedBody,
+    request.headers.get('authorization'),
+  );
   return jsonResponse(result.status, result.body);
 }
