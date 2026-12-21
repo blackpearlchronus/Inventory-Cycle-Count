@@ -1,0 +1,6 @@
+{
+  "name": "VIN Cycle Count",
+  "description": "Multi-location vehicle inventory cycle count system with VIN scanning, duplicate blocking, Excel reference matching, analytics dashboard, and role-based user management.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

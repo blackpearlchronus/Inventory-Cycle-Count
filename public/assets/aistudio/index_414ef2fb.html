@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VIN Cycle Count</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--tx:#18212f;--mu:#667085;--bd:#dde2ea;--ac:#1f5eff;--ok:#12805c;--bad:#c62828;--wa:#b26a00;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10151d;--card:#1a212c;--tx:#e8edf5;--mu:#9aa6b8;--bd:#2c3644;--ac:#6b93ff;--ok:#3ecf9a;--bad:#ff7b7b;--wa:#f0b24a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10151d;--card:#1a212c;--tx:#e8edf5;--mu:#9aa6b8;--bd:#2c3644;--ac:#6b93ff;--ok:#3ecf9a;--bad:#ff7b7b;--wa:#f0b24a;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--bd)}
+h1{font-size:17px;margin:0}.who{font-size:13px;color:var(--mu)}
+nav{display:flex;gap:4px;overflow-x:auto;padding:8px 12px;background:var(--card);border-bottom:1px solid var(--bd)}
+nav button{white-space:nowrap;border:0;background:none;color:var(--mu);padding:9px 14px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer}
+nav button.on{background:var(--ac);color:#fff}
+main{max-width:1100px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:16px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.kpi b{display:block;font-size:26px}.kpi span{color:var(--mu);font-size:12px}
+input,select,textarea{width:100%;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx);font:inherit}
+label{font-size:12px;color:var(--mu);font-weight:600;display:block;margin-bottom:3px}
+#vin{font-size:24px;padding:16px;letter-spacing:1px;font-family:ui-monospace,Menlo,monospace}
+.btn{border:0;background:var(--ac);color:#fff;padding:10px 16px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer}
+.btn.sec{background:var(--bg);color:var(--tx);border:1px solid var(--bd)}.btn:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.row>*{flex:1;min-width:130px}.row>.btn{flex:0}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:8px;border-bottom:1px solid var(--bd);text-align:left;white-space:nowrap}th{color:var(--mu);cursor:pointer}
+.msg{padding:12px;border-radius:8px;margin:10px 0;font-weight:600}.msg.ok{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.msg.bad{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.tag{padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700}.tag.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.tag.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}.tag.wa{background:color-mix(in srgb,var(--wa) 18%,transparent);color:var(--wa)}
+.bar{height:16px;background:var(--bg);border-radius:9px;overflow:hidden;border:1px solid var(--bd)}.bar i{display:block;height:100%;background:var(--ok)}
+.pie{width:130px;height:130px;border-radius:50%}.flex{display:flex;gap:20px;flex-wrap:wrap;align-items:center}
+.hb{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px}.hb i{display:block;height:14px;background:var(--ac);border-radius:4px}
+body.out header,body.out nav,body.out main{display:none}body:not(.out) #login{display:none}
+.mu{color:var(--mu);font-size:13px}h3{margin:0 0 10px;font-size:15px}.hide{display:none}
+</style></head><body class="out">
+<div id="login" class="card" style="max-width:360px;margin:60px auto"><h3>📦 VIN Cycle Count: sign in</h3>
+<label>Email</label><input id="em" type="email" autocomplete="username"><label style="margin-top:8px">Password</label><input id="pw" type="password" autocomplete="current-password">
+<label style="display:flex;gap:6px;align-items:center;margin:8px 0"><input type="checkbox" id="pwt" style="width:auto"> Show password</label>
+<div class="row"><button class="btn" id="lgo">Sign in</button><button class="btn sec" id="lfg">Forgot password</button></div><div id="lmsg"></div></div>
+<header><h1>📦 VIN Cycle Count</h1><div class="row" style="flex:0"><select id="lf" class="hide" style="width:auto"></select><div class="who" id="who">Connecting…</div><button class="btn sec" id="lout">Sign out</button></div></header>
+<nav id="nav"></nav><main>
+<section id="t-scan" class="hide">
+ <div class="card"><label>VIN number (scan or type)</label>
+  <input id="vin" autocomplete="off" autocapitalize="characters" placeholder="Scan VIN…">
+  <div class="row" style="margin-top:10px"><div><label>Location</label><select id="loc"></select></div>
+   <div><label>Model</label><input id="model"></div><div><label>Color</label><input id="color"></div>
+   <div><label>Warehouse</label><input id="wh"></div><div><label>Lot number</label><input id="lot"></div></div>
+  <div class="row" style="margin-top:10px"><div style="flex:3"><label>Remarks</label><input id="rem"></div>
+   <button class="btn" id="save">Record VIN</button><button class="btn sec" id="cam">📷 Camera</button></div>
+  <div id="smsg"></div><video id="vid" class="hide" playsinline style="width:100%;margin-top:10px;border-radius:8px"></video>
+  <div class="mu">Model, color, warehouse and lot stay filled between scans; only the VIN clears.</div></div>
+ <div class="card"><h3>Recent scans</h3><div class="wrap" id="recent"></div></div></section>
+<section id="t-rec" class="hide"></section>
+<section id="t-match" class="hide"></section>
+<section id="t-dash" class="hide"></section>
+<section id="t-users" class="hide"></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=t=>t?new Date(t).toLocaleString():"";
+const D={scans:[],refs:[],dups:[],logs:[],users:[],settings:[]};
+let me={id:null,name:""},role="viewer",tab="scan",store,mode="shared";
+const ROLES={admin:["scan","rec","match","dash","users"],encoder:["scan","rec","dash"],viewer:["rec","match","dash"]};
+const TABS={scan:"Scanning",rec:"Scanned Records",match:"VIN Matching",dash:"Dashboard",users:"User Management"};
+const can={upload:()=>role==="admin",export:()=>role==="admin"||role==="viewer",scan:()=>role==="admin"||role==="encoder"};
+const LOCS=["ALABANG","CDO","DAVAO","CEBU","PAGADIAN"],lopt=(sel,blank)=>(blank?`<option value="">${blank}</option>`:"")+LOCS.map(l=>`<option ${l===sel?"selected":""}>${l}</option>`).join("");
+let LF="",myLoc="";
+const SC=()=>LF?D.scans.filter(x=>x.loc===LF):D.scans,RF=()=>LF?D.refs.filter(x=>x.loc===LF):D.refs,DU=()=>LF?D.dups.filter(x=>x.loc===LF):D.dups;
+const nv=v=>String(v||"").trim().toUpperCase().replace(/\s+/g,"");
+
+/* ---- Supabase adapter (set your project values) ---- */
+const SUPABASE_URL="https://kkkvbuxcfsupwhritnbw.supabase.co/rest/v1/",SUPABASE_ANON_KEY=sb_publishable_hwuRySI2_owAQsVgD29DEQ_-LU1QdGT";
+const sb=supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+const T={scans:"scans",refs:"refs",dups:"dups",logs:"logs",users:"profiles",settings:"settings"},ms=t=>Date.parse(t);
+const FR={scans:r=>({id:r.vin,model:r.model,color:r.color,wh:r.warehouse,lot:r.lot,rem:r.remarks,by:r.scanned_by_name,at:ms(r.scanned_at),sync:r.sync_status,loc:r.location}),
+ refs:r=>({id:r.vin,model:r.model,color:r.color,loc:r.location}),dups:r=>({id:r.id,vin:r.vin,by:r.by_name,at:ms(r.at),loc:r.location}),
+ logs:r=>({id:r.id,user:r.user_name,act:r.activity,vin:r.vin,status:r.status,at:ms(r.at)}),users:r=>({id:r.id,name:r.name,role:r.role,active:r.active,loc:r.location}),settings:r=>({id:r.key,...r.value})};
+async function all(c){let out=[],from=0;for(;;){let q=sb.from(T[c]).select("*");q=c==="logs"?q.order("at",{ascending:false}).limit(200):q.range(from,from+999);
+ const{data,error}=await q;if(error){console.error(c,error);break}out=out.concat(data);if(c==="logs"||data.length<1000)break;from+=1000}return out.map(FR[c])}
+store={
+ sub(c,cb){const run=async()=>cb(await all(c));run();let t;sb.channel("rt-"+c).on("postgres_changes",{event:"*",schema:"public",table:T[c]},()=>{clearTimeout(t);t=setTimeout(run,400)}).subscribe()},
+ async addScan(v){const{error}=await sb.from("scans").insert({vin:v.vin,model:v.model,color:v.color,warehouse:v.wh,lot:v.lot,remarks:v.rem,scanned_by_name:me.name,location:v.loc});
+  if(error)return error.code==="23505"?{dup:true}:{err:error.message};sb.functions.invoke("sheets-sync",{body:{vin:v.vin}});return{ok:true}},
+ async getScan(vin){const{data}=await sb.from("scans").select("*").eq("vin",vin).maybeSingle();return data?FR.scans(data):null},
+ async set(c,id,v){let r;if(c==="users")r=await sb.from("profiles").update({name:v.name,role:v.role,active:v.active,location:v.role==="admin"?null:(v.loc||null)}).eq("id",id);
+  else if(c==="settings")r=await sb.from("settings").upsert({key:id,value:v});else if(c==="scans")r=await sb.from("scans").update({sync_status:v.sync}).eq("vin",id);
+  if(r&&r.error)throw new Error(r.error.message)},
+ async add(c,v){if(c==="dups")await sb.from("dups").insert({vin:v.vin,by_name:v.by,location:v.loc});else if(c==="logs")await sb.from("logs").insert({user_name:v.user,activity:v.act,vin:v.vin,status:v.status})},
+ async retry(id){await this.set("scans",id,{sync:"pending"});sb.functions.invoke("sheets-sync",{body:{vin:id}})},
+ async replaceRefs(items,st,loc){let r=await sb.from("refs").delete().eq("location",loc);if(r.error)throw new Error(r.error.message);
+  for(let i=0;i<items.length;i+=500){r=await sb.from("refs").upsert(items.slice(i,i+500).map(([v,d])=>({vin:v,model:d.model,color:d.color,location:loc})));if(r.error)throw new Error(r.error.message);st.textContent=`Imported ${Math.min(i+500,items.length)} / ${items.length}…`}}};
+const log=(act,vin,status="OK")=>store.add("logs",{user:me.name,act,vin:vin||"",status,at:Date.now()});
+
+/* ---- derived numbers ---- */
+function stats(){
+ const rs=new Set(RF().map(r=>r.id)),ss=new Set(SC().map(s=>s.id));
+ const matched=[...ss].filter(v=>rs.has(v)),unm=[...ss].filter(v=>!rs.has(v)),uns=[...rs].filter(v=>!ss.has(v));
+ return{rs,ss,matched,unm,uns,pct:rs.size?matched.length/rs.size*100:null}}
+const by=(arr,f)=>{const m={};arr.forEach(x=>{const k=f(x)||"(blank)";m[k]=(m[k]||0)+1});return Object.entries(m).sort((a,b)=>b[1]-a[1])};
+function bars(list){const mx=Math.max(1,...list.map(x=>x[1]));return list.slice(0,12).map(([k,n])=>`<div class="hb"><span style="width:110px;overflow:hidden;text-overflow:ellipsis">${esc(k)}</span><i style="width:${n/mx*60}%"></i>${n}</div>`).join("")||'<div class="mu">No data yet</div>'}
+function table(cols,rows){return`<div class="wrap"><table><tr>${cols.map(c=>`<th>${c[0]}</th>`).join("")}</tr>${rows.map(r=>`<tr>${cols.map(c=>`<td>${c[1](r)}</td>`).join("")}</tr>`).join("")||`<tr><td colspan="${cols.length}" class="mu">Nothing here yet</td></tr>`}</table></div>`}
+const rcols=[["VIN",r=>esc(r.id)],["Model",r=>esc(r.model)],["Color",r=>esc(r.color)],["Warehouse",r=>esc(r.wh)],["Lot",r=>esc(r.lot)],["Remarks",r=>esc(r.rem)],["Scanned by",r=>esc(r.by)],["Date scanned",r=>fmt(r.at)],["Location",r=>esc(r.loc)]];
+
+/* ---- scanning ---- */
+async function save(){
+ const vin=nv($("vin").value),m=$("smsg");
+ if(!can.scan())return;
+ if(!$("loc").value){m.innerHTML='<div class="msg bad">Choose a location.</div>';return}
+ if(vin.length<5){m.innerHTML='<div class="msg bad">Enter a valid VIN.</div>';return}
+ $("save").disabled=true;
+ try{
+  const r=await store.addScan({vin,loc:$("loc").value,model:$("model").value.trim(),color:$("color").value.trim(),wh:$("wh").value.trim(),lot:$("lot").value.trim(),rem:$("rem").value.trim()});
+  if(r.dup){const o=SC().find(s=>s.id===vin)||await store.getScan(vin);await store.add("dups",{vin,by:me.name,loc:$("loc").value});log("Duplicate attempt",vin,"BLOCKED");
+   m.innerHTML=`<div class="msg bad">Duplicate VIN ${esc(vin)}. ${o?`Already scanned by ${esc(o.by)} on ${fmt(o.at)}.`:"Already registered."}</div>`}
+  else if(r.err)throw new Error(r.err);
+  else{log("Scan recorded",vin);m.innerHTML=`<div class="msg ok">Recorded ${esc(vin)}</div>`;$("vin").value="";$("rem").value=""}
+ }catch(e){m.innerHTML=`<div class="msg bad">Save failed: ${esc(e.message||e.code)}</div>`}
+ $("save").disabled=false;$("vin").focus();
+}
+async function camera(){
+ if(!("BarcodeDetector" in window)){$("smsg").innerHTML='<div class="msg bad">Camera scanning isn’t supported in this browser. Use a USB/Bluetooth scanner or type the VIN.</div>';return}
+ const v=$("vid");try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});v.classList.remove("hide");v.play()}catch(e){$("smsg").innerHTML='<div class="msg bad">Camera unavailable.</div>';return}
+ const det=new BarcodeDetector(),t=setInterval(async()=>{try{const r=await det.detect(v);if(r[0]){$("vin").value=r[0].rawValue;clearInterval(t);v.srcObject.getTracks().forEach(x=>x.stop());v.classList.add("hide")}}catch(e){}},400)}
+
+/* ---- views ---- */
+let rq={q:"",f:"",sort:"at",dir:-1,page:0};
+function viewRec(){
+ const el=$("t-rec");let rows=SC().filter(r=>(!rq.q||(r.id+r.model+r.color+r.lot+r.wh+r.by).toLowerCase().includes(rq.q.toLowerCase())));
+ rows.sort((a,b)=>{const x=rq.sort==="vin"?a.id:a[rq.sort]||"",y=rq.sort==="vin"?b.id:b[rq.sort]||"";return(x>y?1:x<y?-1:0)*rq.dir});
+ const pg=25,pages=Math.max(1,Math.ceil(rows.length/pg));rq.page=Math.min(rq.page,pages-1);
+ el.innerHTML=`<div class="card"><div class="row"><div style="flex:3"><label>Search / filter (VIN, model, color, warehouse, lot)</label><input id="rqq" value="${esc(rq.q)}"></div>
+ <div><label>Sort</label><select id="rqs"><option value="at">Date</option><option value="model">Model</option><option value="vin">VIN</option></select></div>
+ <button class="btn sec" id="rqd">${rq.dir<0?"↓":"↑"}</button>${can.export()?'<button class="btn" id="rqx">Export Excel</button>':""}</div>
+ <p><b>${SC().length}</b> VINs recorded · ${rows.length} shown</p>
+ ${table([...rcols,["Sheet sync",r=>`<span class="tag ${r.sync==="synced"?"ok":r.sync==="failed"?"bad":"wa"}">${esc(r.sync||"pending")}</span>${role==="admin"&&r.sync!=="synced"?` <a href="#" data-retry="${esc(r.id)}">retry</a>`:""}`]],rows.slice(rq.page*pg,rq.page*pg+pg))}
+ <div class="row" style="margin-top:10px"><button class="btn sec" id="pp">Prev</button><span class="mu" style="text-align:center">Page ${rq.page+1} / ${pages}</span><button class="btn sec" id="pn">Next</button></div></div>`;
+ $("rqs").value=rq.sort==="vin"?"vin":rq.sort;
+ $("rqq").oninput=e=>{rq.q=e.target.value;rq.page=0;viewRec();$("rqq").focus();$("rqq").setSelectionRange(rq.q.length,rq.q.length)};
+ $("rqs").onchange=e=>{rq.sort=e.target.value;viewRec()};$("rqd").onclick=()=>{rq.dir*=-1;viewRec()};
+ $("pp").onclick=()=>{rq.page=Math.max(0,rq.page-1);viewRec()};$("pn").onclick=()=>{rq.page=Math.min(pages-1,rq.page+1);viewRec()};
+ if($("rqx"))$("rqx").onclick=()=>exportXlsx(SC());
+ el.querySelectorAll("[data-retry]").forEach(a=>a.onclick=async e=>{e.preventDefault();await store.retry(a.dataset.retry);log("Sync retry",a.dataset.retry)});
+}
+async function exportXlsx(rows){
+ const data=[...rows].sort((a,b)=>a.at-b.at).map(r=>({"VIN Number":r.id,Model:r.model,Color:r.color,Location:r.loc,Warehouse:r.wh,"Lot Number":r.lot,Remarks:r.rem,"Scanned By":r.by,"Date Scanned":fmt(r.at)}));
+ const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(data),"Scanned");
+ const buf=XLSX.write(wb,{type:"array",bookType:"xlsx"}),blob=new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),name="cycle-count-"+new Date().toISOString().slice(0,10)+".xlsx";
+ try{const d=await claude.use("downloads");if(d){await d.save({filename:name,data:blob});return}}catch(e){}
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();log("Excel export","");
+}
+let pend=null;
+function viewMatch(){
+ const s=stats(),el=$("t-match"),dupRef=D.settings.filter(x=>x.id.startsWith("ref-")&&(!LF||x.id==="ref-"+LF)).flatMap(x=>x.dups||[]);
+ el.innerHTML=`${can.upload()?`<div class="card"><h3>Upload reference file (.xlsx / .xls)</h3><div class="row"><div><label>Reference is for location</label><select id="rloc">${lopt(LF,"Select…")}</select></div><div style="flex:3"><label>File</label><input type="file" id="rf" accept=".xlsx,.xls"></div></div><div id="rmap"></div>
+ <p class="mu">The reference file is comparison-only. It never changes, deletes or adds to scanned records.</p></div>`:""}
+ <div class="grid"><div class="card kpi"><b>${s.matched.length}</b><span>A · Matched</span></div><div class="card kpi"><b>${s.unm.length}</b><span>B · Unmatched scanned</span></div>
+ <div class="card kpi"><b>${s.uns.length}</b><span>C · Unscanned reference</span></div><div class="card kpi"><b>${dupRef.length}</b><span>Duplicate VINs in reference</span></div></div>
+ <div class="card"><h3>Unscanned reference VINs</h3>${table([["VIN",r=>esc(r)],["Model",r=>esc((RF().find(x=>x.id===r)||{}).model)],["Color",r=>esc((RF().find(x=>x.id===r)||{}).color)]],s.uns.slice(0,200))}</div>
+ <div class="card"><h3>Unmatched scanned VINs</h3>${table(rcols.slice(0,4),SC().filter(x=>s.unm.includes(x.id)).slice(0,200))}</div>
+ ${dupRef.length?`<div class="card"><h3>Duplicates in reference file</h3><p class="mu">${dupRef.map(esc).join(", ")}</p></div>`:""}`;
+ if($("rf"))$("rf").onchange=async e=>{const f=e.target.files[0];if(!f)return;const wb=XLSX.read(await f.arrayBuffer());const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:""});
+  if(!rows.length){$("rmap").innerHTML='<div class="msg bad">File is empty.</div>';return}pend=rows;const cols=Object.keys(rows[0]),g=cols.find(c=>/vin/i.test(c))||cols[0];
+  const opt=(id,d)=>`<div><label>${id}</label><select id="m_${id}"><option value="">(none)</option>${cols.map(c=>`<option ${c===d?"selected":""}>${esc(c)}</option>`).join("")}</select></div>`;
+  $("rmap").innerHTML=`<div class="row" style="margin-top:10px">${opt("VIN",g)}${opt("Model",cols.find(c=>/model/i.test(c)))}${opt("Color",cols.find(c=>/colo/i.test(c)))}<button class="btn" id="rgo">Import ${rows.length} rows</button></div><div id="rst"></div>`;
+  $("rgo").onclick=importRef};
+}
+async function importRef(){
+ const loc=$("rloc").value;if(!loc){$("rst").innerHTML='<div class="msg bad">Choose the location this reference belongs to.</div>';return}
+ const c={v:$("m_VIN").value,m:$("m_Model").value,c:$("m_Color").value},seen=new Set(),dups=new Set(),items=[];
+ pend.forEach(r=>{const v=nv(r[c.v]);if(!v)return;if(seen.has(v)){dups.add(v);return}seen.add(v);items.push([v,{model:c.m?String(r[c.m]):"",color:c.c?String(r[c.c]):""}])});
+ $("rgo").disabled=true;const st=$("rst");
+ try{await store.replaceRefs(items,st,loc)}catch(e){st.innerHTML=`<div class="msg bad">${esc(e.message)}</div>`;$("rgo").disabled=false;return}
+ await store.set("settings","ref-"+loc,{dups:[...dups],file:"uploaded",at:Date.now(),by:me.name});log("Reference upload",`${loc}: ${items.length} VINs`);
+ st.innerHTML=`<div class="msg ok">Imported ${items.length} unique VINs (${dups.size} duplicates reported).</div>`;pend=null;
+}
+function viewDash(){
+ const s=stats(),el=$("t-dash"),n=SC().length,p=s.pct,days=by(SC(),x=>new Date(x.at).toLocaleDateString()).reverse();
+ const deg=n?s.matched.length/n*360:0;
+ el.innerHTML=`<div class="grid">${[["Total reference VINs",s.rs.size],["Total scanned VINs",n],["Matched VINs",s.matched.length],["Unmatched scanned",s.unm.length],["Unscanned reference",s.uns.length],["Duplicate attempts blocked",DU().length]].map(k=>`<div class="card kpi"><b>${k[1]}</b><span>${k[0]}</span></div>`).join("")}</div>
+ <div class="card"><h3>Cycle count completion: ${p==null?"N/A":p.toFixed(1)+"%"}</h3><div class="bar"><i style="width:${p||0}%"></i></div>
+ <p class="mu">Remaining to scan: ${s.uns.length} · Matched qty: ${s.matched.length} · Unmatched qty: ${s.unm.length}${p==null?" · Upload a reference file to calculate completion.":""}</p></div>
+ <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+ <div class="card"><h3>Matched vs unmatched scanned</h3><div class="flex"><div class="pie" style="background:conic-gradient(var(--ok) 0 ${deg}deg,var(--bad) ${deg}deg 360deg)"></div><div class="mu">● Matched ${s.matched.length}<br>● Unmatched ${s.unm.length}</div></div></div>
+ <div class="card"><h3>Scanned by model</h3>${bars(by(SC(),x=>x.model))}</div>
+ <div class="card"><h3>By location</h3>${bars(by(SC(),x=>x.loc))}</div>
+ <div class="card"><h3>By warehouse</h3>${bars(by(SC(),x=>x.wh))}</div>
+ <div class="card"><h3>Daily scanning activity</h3>${bars(days)}</div></div>
+ <div class="card"><h3>Recent transactions</h3>${table(rcols.slice(0,1).concat(rcols.slice(1,2),rcols.slice(6)),[...SC()].sort((a,b)=>b.at-a.at).slice(0,10))}</div>`;
+}
+function viewUsers(){
+ const el=$("t-users"),sh=(D.settings.find(x=>x.id==="sheet")||{});
+ el.innerHTML=`<div class="card"><h3>Create user</h3><div class="row"><div><label>Name</label><input id="cn"></div><div><label>Email</label><input id="ce" type="email"></div>
+ <div><label>Temporary password (8+ chars)</label><input id="cp" type="text" autocomplete="off"></div>
+ <div><label>Location (not needed for admin)</label><select id="cl">${lopt("","None")}</select></div>
+ <div><label>Role</label><select id="cr"><option>viewer</option><option>encoder</option><option>admin</option></select></div><button class="btn" id="cgo">Create</button></div><div id="cmsg"></div></div>
+ <div class="card"><h3>Users</h3><p class="mu">Anyone who opens this page appears here as Viewer until an administrator changes their role.</p>
+ ${table([["Name",u=>esc(u.name)],["Role",u=>`<select data-r="${esc(u.id)}">${Object.keys(ROLES).map(r=>`<option ${u.role===r?"selected":""}>${r}</option>`).join("")}</select>`],["Location",u=>`<select data-l="${esc(u.id)}" ${u.role==="admin"?"disabled":""}>${lopt(u.loc,"None")}</select>`],["Active",u=>`<input type="checkbox" style="width:auto" data-a="${esc(u.id)}" ${u.active!==false?"checked":""}>`],["",u=>`<a href="#" data-p="${esc(u.id)}">Set password</a>`]],D.users)}</div>
+ <div class="card"><h3>Google Sheets target</h3><div class="row"><div style="flex:3"><label>Sheet URL or ID</label><input id="shu" value="${esc(sh.url)}"></div><button class="btn" id="shs">Save</button></div>
+ <p class="mu">Records are flagged “pending” for sync. The actual push to Google Sheets must run server-side (see my notes), so no credentials ever reach this page.</p></div>
+ <div class="card"><h3>Activity log</h3>${table([["User",l=>esc(l.user)],["Activity",l=>esc(l.act)],["VIN",l=>esc(l.vin)],["When",l=>fmt(l.at)],["Status",l=>esc(l.status)]],[...D.logs].sort((a,b)=>b.at-a.at).slice(0,50))}</div>`;
+ el.querySelectorAll("[data-r]").forEach(s=>s.onchange=async()=>{const u=D.users.find(x=>x.id===s.dataset.r);await store.set("users",u.id,{name:u.name,role:s.value,active:u.active!==false,loc:u.loc});log("Role change",u.name)});
+ el.querySelectorAll("[data-l]").forEach(s=>s.onchange=async()=>{const u=D.users.find(x=>x.id===s.dataset.l);await store.set("users",u.id,{name:u.name,role:u.role,active:u.active!==false,loc:s.value});log("Location change",u.name)});
+ el.querySelectorAll("[data-a]").forEach(s=>s.onchange=async()=>{const u=D.users.find(x=>x.id===s.dataset.a);await store.set("users",u.id,{name:u.name,role:u.role,active:s.checked,loc:u.loc});log("Account "+(s.checked?"activated":"deactivated"),u.name)});
+ const call=async body=>{const{data,error}=await sb.functions.invoke("admin-create-user",{body});
+  if(error){let m=error.message;try{m=(await error.context.json()).error||m}catch(e){}throw new Error(m)}return data};
+ $("cgo").onclick=async()=>{const b=$("cgo");b.disabled=true;try{await call({action:"create",name:$("cn").value,email:$("ce").value,password:$("cp").value,role:$("cr").value,location:$("cl").value});
+  ["cn","ce","cp"].forEach(i=>$(i).value="");$("cmsg").innerHTML='<div class="msg ok">User created. Share the temporary password securely.</div>'}
+  catch(e){$("cmsg").innerHTML=`<div class="msg bad">${esc(e.message)}</div>`}b.disabled=false};
+ el.querySelectorAll("[data-p]").forEach(a=>a.onclick=async e=>{e.preventDefault();const p=prompt("New password for this user (8+ characters)");if(!p)return;
+  try{await call({action:"set_password",user_id:a.dataset.p,password:p});alert("Password updated")}catch(err){alert(err.message)}});
+ $("shs").onclick=()=>store.set("settings","sheet",{url:$("shu").value});
+}
+const views={rec:viewRec,match:viewMatch,dash:viewDash,users:viewUsers};
+function show(t){
+ tab=t;["scan","rec","match","dash","users"].forEach(x=>$("t-"+x).classList.toggle("hide",x!==t));
+ renderNav();if(views[t])views[t]();if(t==="scan")$("vin").focus();
+}
+function renderNav(){$("nav").innerHTML=ROLES[role].map(t=>`<button class="${t===tab?"on":""}" data-t="${t}">${TABS[t]}</button>`).join("");$("nav").querySelectorAll("button").forEach(b=>b.onclick=()=>show(b.dataset.t))}
+function refresh(){
+ if(tab==="scan")$("recent").innerHTML=table(rcols.slice(0,1).concat(rcols.slice(1,2),rcols.slice(6)),[...SC()].sort((a,b)=>b.at-a.at).slice(0,8));
+ else if(views[tab]&&!(tab==="users"&&document.activeElement&&document.activeElement.tagName==="INPUT")&&!(tab==="match"&&pend)&&!(tab==="rec"&&document.activeElement&&document.activeElement.id==="rqq"))views[tab]();
+}
+function applyRole(){
+ const u=D.users.find(x=>x.id===me.id);
+ role=(u&&u.role)||"viewer";
+ if(u&&u.active===false&&true){document.querySelector("main").innerHTML='<div class="card msg bad">Your account is deactivated. Contact an administrator.</div>';return false}
+ myLoc=(u&&u.loc)||"";const adm=role==="admin";if(!adm)LF=myLoc;$("lf").classList.toggle("hide",!adm);if(!adm){$("loc").innerHTML=lopt(myLoc);$("loc").value=myLoc}else if($("loc").options.length<2){$("loc").innerHTML=lopt(LF,"Select…")}
+ $("who").textContent=`${me.name} · ${role}${adm?"":" · "+(myLoc||"no location assigned")}`;
+ if(!ROLES[role].includes(tab))tab=ROLES[role][0];
+ $("save").disabled=!can.scan();["vin","model","color","wh","lot","rem"].forEach(i=>$(i).disabled=!can.scan());$("loc").disabled=!adm;if(!adm&&!myLoc){$("save").disabled=true;$("smsg").innerHTML='<div class="msg bad">No location is assigned to your account. Ask an administrator.</div>'}
+ return true;
+}
+function setOut(o){document.body.classList.toggle("out",o)}
+let idle;const bump=()=>{clearTimeout(idle);idle=setTimeout(()=>sb.auth.signOut(),30*60*1000)};["click","keydown","touchstart"].forEach(e=>addEventListener(e,bump));
+let started=false;
+function start(session){
+ if(started)return;started=true;setOut(false);bump();me={id:session.user.id,name:session.user.user_metadata?.name||session.user.email};
+ for(const c of Object.keys(D))store.sub(c,rows=>{D[c]=rows;const u=D.users.find(x=>x.id===me.id);if(u&&u.name)me.name=u.name;if(applyRole()){renderNav();refresh()}});
+ applyRole();show(tab);
+}
+(async()=>{
+ $("lf").innerHTML=lopt("","All locations");$("lf").onchange=e=>{LF=e.target.value;if(role==="admin"&&LF)$("loc").value=LF;refresh();if(tab!=="scan")show(tab)};
+ $("save").onclick=save;$("cam").onclick=camera;$("vin").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();save()}};
+ $("pwt").onchange=e=>$("pw").type=e.target.checked?"text":"password";
+ $("lgo").onclick=async()=>{const{error}=await sb.auth.signInWithPassword({email:$("em").value.trim(),password:$("pw").value});if(error)$("lmsg").innerHTML=`<div class="msg bad">${esc(error.message)}</div>`};
+ $("lfg").onclick=async()=>{const{error}=await sb.auth.resetPasswordForEmail($("em").value.trim(),{redirectTo:location.origin});$("lmsg").innerHTML=error?`<div class="msg bad">${esc(error.message)}</div>`:'<div class="msg ok">Reset link sent. Check your email.</div>'};
+ $("lout").onclick=()=>sb.auth.signOut();
+ sb.auth.onAuthStateChange((ev,session)=>{
+  if(ev==="PASSWORD_RECOVERY"){const p=prompt("Enter a new password (min 8 characters)");if(p)sb.auth.updateUser({password:p}).then(r=>alert(r.error?r.error.message:"Password updated"))}
+  if(session)start(session);else{setOut(true);if(started)location.reload()}});
+ const{data:{session}}=await sb.auth.getSession();if(!session)setOut(true);
+})();
+</script></body></html>

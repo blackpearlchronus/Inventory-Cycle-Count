@@ -1,0 +1,390 @@
+import { useMemo, useState } from 'react';
+import {
+  Search,
+  ArrowUpDown,
+  Download,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  RefreshCw,
+} from 'lucide-react';
+import type { LocationCode, ScanRecord, SyncStatus, UserProfile } from '../types';
+import { canExport, canScan } from '../types';
+import { exportScansToXlsx, formatDateTime } from '../utils/inventory';
+
+interface RecordsViewProps {
+  currentUser: UserProfile;
+  scopedScans: ScanRecord[];
+  effectiveLocationFilter: LocationCode | '';
+  onUpdateSync: (vin: string, sync: SyncStatus) => void;
+  onMarkAllSynced: () => void;
+  onDeleteScan: (vin: string) => void;
+  onNavigateScan: () => void;
+  onLogExport: (count: number) => void;
+}
+
+type SortKey = 'at' | 'model' | 'vin' | 'wh' | 'loc';
+
+const PAGE_SIZE = 25;
+
+export function RecordsView({
+  currentUser,
+  scopedScans,
+  effectiveLocationFilter,
+  onUpdateSync,
+  onMarkAllSynced,
+  onDeleteScan,
+  onNavigateScan,
+  onLogExport,
+}: RecordsViewProps) {
+  const [query, setQuery] = useState('');
+  const [syncFilter, setSyncFilter] = useState<'all' | SyncStatus>('all');
+  const [sortKey, setSortKey] = useState<SortKey>('at');
+  const [sortDir, setSortDir] = useState<1 | -1>(-1);
+  const [page, setPage] = useState(0);
+  const [confirmDeleteVin, setConfirmDeleteVin] = useState<string | null>(null);
+
+  const isAdmin = currentUser.role === 'admin';
+  const allowExport = canExport(currentUser.role);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return scopedScans
+      .filter((row) => {
+        if (syncFilter !== 'all' && row.sync !== syncFilter) return false;
+        if (!q) return true;
+        return [row.id, row.model, row.color, row.wh, row.lot, row.rem, row.by, row.loc]
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => {
+        const av = sortKey === 'vin' ? a.id : a[sortKey];
+        const bv = sortKey === 'vin' ? b.id : b[sortKey];
+        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * sortDir;
+        return String(av ?? '').localeCompare(String(bv ?? '')) * sortDir;
+      });
+  }, [scopedScans, query, syncFilter, sortKey, sortDir]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const pageRows = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
+  const pendingCount = scopedScans.filter((s) => s.sync !== 'synced').length;
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) setSortDir((d) => (d === 1 ? -1 : 1));
+    else {
+      setSortKey(key);
+      setSortDir(key === 'at' ? -1 : 1);
+    }
+    setPage(0);
+  };
+
+  const handleExport = () => {
+    exportScansToXlsx(
+      filtered,
+      effectiveLocationFilter ? `cycle-count-${effectiveLocationFilter.toLowerCase()}` : 'cycle-count',
+    );
+    onLogExport(filtered.length);
+  };
+
+  const renderSyncCell = (row: ScanRecord) => {
+    const isSynced = row.sync === 'synced';
+    const isFailed = row.sync === 'failed';
+    return (
+      <div className="flex items-center gap-2 whitespace-nowrap">
+        <span
+          className={`inline-flex items-center gap-1 text-xs font-medium ${
+            isSynced
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : isFailed
+                ? 'text-red-700 dark:text-red-400'
+                : 'text-amber-700 dark:text-amber-400'
+          }`}
+        >
+          {isSynced ? (
+            <CheckCircle2 className="w-3.5 h-3.5" />
+          ) : isFailed ? (
+            <AlertTriangle className="w-3.5 h-3.5" />
+          ) : (
+            <Clock className="w-3.5 h-3.5" />
+          )}
+          <span className="capitalize">{row.sync}</span>
+        </span>
+        {isAdmin && !isSynced && (
+          <button
+            type="button"
+            onClick={() => onUpdateSync(row.id, 'synced')}
+            className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+          >
+            Mark synced
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+      <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(0);
+              }}
+              placeholder="Search VIN, model, color, warehouse, lot, or operator…"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-800">
+              {(['all', 'synced', 'pending', 'failed'] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => {
+                    setSyncFilter(status);
+                    setPage(0);
+                  }}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md capitalize transition-colors whitespace-nowrap ${
+                    syncFilter === status
+                      ? 'bg-white dark:bg-[#161B22] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {status}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Sort records by"
+                value={sortKey}
+                onChange={(e) => {
+                  setSortKey(e.target.value as SortKey);
+                  setPage(0);
+                }}
+                className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-800 dark:text-slate-200"
+              >
+                <option value="at">Sort: Date</option>
+                <option value="model">Sort: Model</option>
+                <option value="vin">Sort: VIN</option>
+                <option value="wh">Sort: Warehouse</option>
+                <option value="loc">Sort: Location</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSortDir((d) => (d === 1 ? -1 : 1))}
+                aria-label="Toggle sort direction"
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>{sortDir === -1 ? 'Desc' : 'Asc'}</span>
+              </button>
+            </div>
+
+            {isAdmin && pendingCount > 0 && (
+              <button
+                type="button"
+                onClick={onMarkAllSynced}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Mark all synced</span>
+              </button>
+            )}
+
+            {allowExport && (
+              <button
+                type="button"
+                onClick={handleExport}
+                disabled={filtered.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+          <span>
+            <strong className="text-slate-900 dark:text-slate-100 font-semibold">{scopedScans.length}</strong> VINs recorded
+            {' · '}
+            {filtered.length} shown
+            {effectiveLocationFilter ? ` · ${effectiveLocationFilter}` : ' · All locations'}
+          </span>
+          {pendingCount > 0 && (
+            <span>{pendingCount} awaiting sheet sync</span>
+          )}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs font-medium text-slate-500 dark:text-slate-400">
+              <th className="py-2.5 px-6 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('vin')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  VIN
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('model')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  Model
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Color</th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('wh')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  Warehouse
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Lot</th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Remarks</th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Scanned by</th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('at')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  Date scanned
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
+                <button type="button" onClick={() => toggleSort('loc')} className="hover:text-slate-900 dark:hover:text-slate-200">
+                  Location
+                </button>
+              </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Sheet sync</th>
+              {isAdmin && <th className="py-2.5 px-6 whitespace-nowrap text-right">Action</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+            {pageRows.length === 0 ? (
+              <tr>
+                <td colSpan={isAdmin ? 11 : 10} className="py-12 px-6 text-center">
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {scopedScans.length === 0
+                      ? 'No VIN scans have been recorded yet.'
+                      : 'No records match your current search or filter.'}
+                  </p>
+                  {scopedScans.length === 0 && canScan(currentUser.role) && (
+                    <button
+                      type="button"
+                      onClick={onNavigateScan}
+                      className="mt-3 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors"
+                    >
+                      Go to Scanning
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ) : (
+              pageRows.map((row) => (
+                <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                  <td className="py-2.5 px-6 font-mono text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    {row.id}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    {row.model || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.color || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.wh || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.lot || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400 max-w-[180px] truncate" title={row.rem}>
+                    {row.rem || '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.by}
+                  </td>
+                  <td className="py-2.5 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                    {formatDateTime(row.at)}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                    {row.loc}
+                  </td>
+                  <td className="py-2.5 px-3 whitespace-nowrap">{renderSyncCell(row)}</td>
+                  {isAdmin && (
+                    <td className="py-2.5 px-6 text-right whitespace-nowrap">
+                      {confirmDeleteVin === row.id ? (
+                        <span className="inline-flex items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteScan(row.id);
+                              setConfirmDeleteVin(null);
+                            }}
+                            className="font-semibold text-red-700 dark:text-red-400 hover:underline"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteVin(null)}
+                            className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteVin(row.id)}
+                          aria-label={`Delete scan ${row.id}`}
+                          className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex items-center justify-between px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+        <span>
+          Page <strong className="text-slate-900 dark:text-slate-100">{safePage + 1}</strong> of {totalPages}
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={safePage === 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Prev</span>
+          </button>
+          <button
+            type="button"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
