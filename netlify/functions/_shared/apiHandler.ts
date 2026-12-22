@@ -202,51 +202,56 @@ function getSigningKey(): Buffer | null {
   return crypto.createHmac('sha256', secretKey).update('vin-cycle-count-session-v1').digest();
 }
 
-function issueSessionToken(user: StoredUser): string {
+function issueSessionToken(user: StoredUser): { token: string; expiresAt: number } {
   const key = getSigningKey();
   if (!key) {
     throw new Error('Missing server signing key.');
   }
+  const expiresAt = Date.now() + SESSION_TTL_MS;
   const payload: SessionPayload = {
     uid: user.id,
     role: user.role,
-    exp: Date.now() + SESSION_TTL_MS,
+    exp: expiresAt,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', key).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
+  return { token: `${encoded}.${sig}`, expiresAt };
 }
 
-function verifySessionToken(authHeader: string | null | undefined): SessionPayload | null {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+function verifySessionToken(
+  authHeader: string | null | undefined,
+): { ok: true; payload: SessionPayload } | { ok: false; reason: 'expired' | 'invalid' } {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return { ok: false, reason: 'invalid' };
   const token = authHeader.slice(7).trim();
-  if (!token) return null;
+  if (!token) return { ok: false, reason: 'invalid' };
   const dotIdx = token.indexOf('.');
-  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
+  if (dotIdx <= 0 || dotIdx === token.length - 1) return { ok: false, reason: 'invalid' };
   const encoded = token.slice(0, dotIdx);
   const sig = token.slice(dotIdx + 1);
   const key = getSigningKey();
-  if (!key) return null;
+  if (!key) return { ok: false, reason: 'invalid' };
 
   try {
     const expectedSig = crypto.createHmac('sha256', key).update(encoded).digest('base64url');
     const a = Buffer.from(sig, 'utf8');
     const b = Buffer.from(expectedSig, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, reason: 'invalid' };
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<SessionPayload>;
     if (
       typeof payload.uid !== 'string' ||
       !payload.uid ||
       !isRole(payload.role) ||
       typeof payload.exp !== 'number' ||
-      !Number.isFinite(payload.exp) ||
-      payload.exp <= Date.now()
+      !Number.isFinite(payload.exp)
     ) {
-      return null;
+      return { ok: false, reason: 'invalid' };
     }
-    return { uid: payload.uid, role: payload.role, exp: payload.exp };
+    if (payload.exp <= Date.now()) {
+      return { ok: false, reason: 'expired' };
+    }
+    return { ok: true, payload: { uid: payload.uid, role: payload.role, exp: payload.exp } };
   } catch {
-    return null;
+    return { ok: false, reason: 'invalid' };
   }
 }
 
@@ -325,7 +330,10 @@ function getSupabaseClient(): { client: SupabaseClient } | { code: 'not_configur
   return { client };
 }
 
-function mapSupabaseError(context: string, err: unknown): { status: number; code: string; message: string } {
+function mapSupabaseError(
+  context: string,
+  err: unknown,
+): { status: number; code: string; message: string; retryable?: boolean } {
   logSupabaseError(context, err);
   const e = (err ?? {}) as { code?: string; message?: string };
   const code = String(e.code || '');
@@ -352,23 +360,33 @@ function mapSupabaseError(context: string, err: unknown): { status: number; code
       message: 'This VIN already exists in Supabase.',
     };
   }
-  if (/fetch failed|enotfound|econnrefused|network/i.test(msg)) {
+  if (/fetch failed|enotfound|econnrefused|network|timeout|aborted/i.test(msg)) {
     return {
       status: 502,
       code: 'unreachable',
-      message: 'Could not reach your Supabase project. Check SUPABASE_URL.',
+      message: 'Cannot reach Supabase right now. Retrying automatically.',
+      retryable: true,
     };
   }
   return {
     status: 500,
     code: 'server_error',
-    message: 'Supabase request failed. Please try again.',
+    message: 'Supabase request failed. Please retry.',
+    retryable: true,
   };
 }
 
 function clientError(context: string, err: unknown): ApiResult {
   const mapped = mapSupabaseError(context, err);
-  return { status: mapped.status, body: { ok: false, code: mapped.code, message: mapped.message } };
+  return {
+    status: mapped.status,
+    body: {
+      ok: false,
+      code: mapped.code,
+      message: mapped.message,
+      ...(mapped.retryable ? { retryable: true } : {}),
+    },
+  };
 }
 
 function chunk<T>(items: T[], size = 500): T[][] {
@@ -426,6 +444,28 @@ function sanitizeChecksForType(raw: unknown, type: string): Record<string, boole
     }
   }
   return out;
+}
+
+function areChecksEqual(a: Record<string, boolean>, b: Record<string, boolean>): boolean {
+  const keysA = Object.keys(a).sort();
+  const keysB = Object.keys(b).sort();
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k, idx) => k === keysB[idx] && a[k] === b[k]);
+}
+
+function isSameScanData(existing: ScanRow, incoming: ScanRow): boolean {
+  return (
+    existing.id === incoming.id &&
+    existing.loc === incoming.loc &&
+    (existing.model ?? '') === incoming.model &&
+    (existing.color ?? '') === incoming.color &&
+    (existing.type ?? '') === incoming.type &&
+    (existing.status ?? '') === incoming.status &&
+    (existing.wh ?? '') === incoming.wh &&
+    (existing.lot ?? '') === incoming.lot &&
+    (existing.rem ?? '') === incoming.rem &&
+    areChecksEqual(sanitizeChecksForType(existing.checks, existing.type ?? ''), incoming.checks)
+  );
 }
 
 function validateChecksForType(
@@ -535,29 +575,32 @@ async function requireActiveUser(
   client: SupabaseClient,
   authHeader: string | null | undefined,
 ): Promise<{ user: StoredUser } | { result: ApiResult }> {
-  const session = verifySessionToken(authHeader);
-  if (!session) {
+  const verification = verifySessionToken(authHeader);
+  if (!verification.ok) {
+    const expired = verification.reason === 'expired';
     return {
       result: {
         status: 401,
         body: {
           ok: false,
-          code: 'unauthorized',
-          message: 'Please sign in with your server account to continue.',
+          code: expired ? 'expired' : 'unauthorized',
+          message: expired
+            ? 'Session expired, sign in again.'
+            : 'Please sign in with your server account to continue.',
         },
       },
     };
   }
   const users = await readConfig<StoredUser[]>(client, 'users', []);
-  const user = Array.isArray(users) ? users.find((u) => u.id === session.uid) : undefined;
+  const user = Array.isArray(users) ? users.find((u) => u.id === verification.payload.uid) : undefined;
   if (!user || !user.active) {
     return {
       result: {
         status: 401,
         body: {
           ok: false,
-          code: 'unauthorized',
-          message: 'Your session is no longer valid. Please sign in again.',
+          code: 'expired',
+          message: 'Session expired, sign in again.',
         },
       },
     };
@@ -732,8 +775,8 @@ export async function handleApiRequest(
         createdAt: Date.now(),
       };
       await writeConfig(client, 'users', [adminUser]);
-      const token = issueSessionToken(adminUser);
-      return { status: 201, body: { ok: true, user: toPublicUser(adminUser), token } };
+      const { token, expiresAt } = issueSessionToken(adminUser);
+      return { status: 201, body: { ok: true, user: toPublicUser(adminUser), token, expiresAt } };
     } catch (err) {
       return clientError('POST /auth/bootstrap', err);
     }
@@ -754,10 +797,10 @@ export async function handleApiRequest(
       const users = await readConfig<StoredUser[]>(client, 'users', []);
       const target = users.find((u) => u.email.toLowerCase() === email);
       if (!target) {
-        return { status: 401, body: { ok: false, message: 'No account found with that email.' } };
+        return { status: 401, body: { ok: false, code: 'invalid_credentials', message: 'No account found with that email.' } };
       }
       if (!target.active) {
-        return { status: 403, body: { ok: false, message: 'This account is deactivated. Contact an administrator.' } };
+        return { status: 403, body: { ok: false, code: 'forbidden', message: 'This account is deactivated. Contact an administrator.' } };
       }
       if (!target.passwordHash) {
         return {
@@ -770,31 +813,76 @@ export async function handleApiRequest(
         };
       }
       if (!verifyPassword(password, target.passwordHash)) {
-        return { status: 401, body: { ok: false, message: 'Incorrect password.' } };
+        return { status: 401, body: { ok: false, code: 'invalid_credentials', message: 'Incorrect password.' } };
       }
-      const token = issueSessionToken(target);
-      return { status: 200, body: { ok: true, user: toPublicUser(target), token } };
+      const { token, expiresAt } = issueSessionToken(target);
+      return { status: 200, body: { ok: true, user: toPublicUser(target), token, expiresAt } };
     } catch (err) {
       return clientError('POST /auth/login', err);
     }
   }
 
-  // --- GET /api/workspace (Pull — Administrator verified on server) ---
-  if (method === 'GET' && subpath === '/workspace') {
+  // --- GET /api/sync (All authenticated roles; server-enforced location scoping for non-admins) ---
+  if (method === 'GET' && subpath === '/sync') {
     const conn = getClient();
     if ('result' in conn) return conn.result;
     const { client } = conn;
 
     try {
-      const auth = await requireAdmin(client, authHeader);
+      const auth = await requireActiveUser(client, authHeader);
       if ('result' in auth) return auth.result;
 
+      const isAdmin = auth.user.role === 'admin';
+      const userLoc = auth.user.loc;
+
+      if (!isAdmin && !userLoc) {
+        const catalog = await readConfig<UnitCatalog>(client, 'catalog', {
+          models: [],
+          colors: [],
+          types: [],
+          statuses: [],
+        });
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            serverTime: Date.now(),
+            scope: { role: auth.user.role, loc: '' },
+            state: {
+              scans: [],
+              refs: [],
+              dups: [],
+              logs: [],
+              users: [toPublicUser(auth.user)],
+              settings: {
+                sheetUrl: '',
+                refs: {},
+                catalog: normalizeCatalog(catalog),
+              },
+            },
+          },
+        };
+      }
+
+      const scansQuery = isAdmin
+        ? client.from('vin_scans').select('*').order('at', { ascending: false }).limit(10000)
+        : client.from('vin_scans').select('*').eq('loc', userLoc).order('at', { ascending: false }).limit(10000);
+      const refsQuery = isAdmin
+        ? client.from('vin_refs').select('*').limit(20000)
+        : client.from('vin_refs').select('*').eq('loc', userLoc).limit(20000);
+      const dupsQuery = isAdmin
+        ? client.from('vin_dups').select('*').order('at', { ascending: false }).limit(500)
+        : client.from('vin_dups').select('*').eq('loc', userLoc).order('at', { ascending: false }).limit(500);
+      const logsQuery = isAdmin
+        ? client.from('vin_logs').select('*').order('at', { ascending: false }).limit(500)
+        : client.from('vin_logs').select('*').eq('actor', auth.user.name).order('at', { ascending: false }).limit(200);
+
       const [scansRes, refsRes, dupsRes, logsRes, storedUsers, refMeta, catalog] = await Promise.all([
-        client.from('vin_scans').select('*').order('at', { ascending: false }).limit(10000),
-        client.from('vin_refs').select('*').limit(20000),
-        client.from('vin_dups').select('*').order('at', { ascending: false }).limit(500),
-        client.from('vin_logs').select('*').order('at', { ascending: false }).limit(500),
-        readConfig<StoredUser[]>(client, 'users', []),
+        scansQuery,
+        refsQuery,
+        dupsQuery,
+        logsQuery,
+        isAdmin ? readConfig<StoredUser[]>(client, 'users', []) : Promise.resolve([auth.user]),
         readConfig<Partial<Record<LocationCode, RefMeta>>>(client, 'ref_meta', {}),
         readConfig<UnitCatalog>(client, 'catalog', { models: [], colors: [], types: [], statuses: [] }),
       ]);
@@ -844,12 +932,25 @@ export async function handleApiRequest(
         at: Number(row.at),
       }));
 
-      const users = Array.isArray(storedUsers) ? storedUsers.map(toPublicUser) : [];
+      const scopedMeta: Partial<Record<LocationCode, RefMeta>> = {};
+      if (refMeta && typeof refMeta === 'object') {
+        if (isAdmin) {
+          Object.assign(scopedMeta, refMeta);
+        } else if (userLoc && refMeta[userLoc]) {
+          scopedMeta[userLoc] = refMeta[userLoc];
+        }
+      }
+
+      const users = isAdmin
+        ? (Array.isArray(storedUsers) ? storedUsers.map(toPublicUser) : [])
+        : [toPublicUser(auth.user)];
 
       return {
         status: 200,
         body: {
           ok: true,
+          serverTime: Date.now(),
+          scope: { role: auth.user.role, loc: isAdmin ? '' : userLoc },
           state: {
             scans,
             refs,
@@ -858,206 +959,14 @@ export async function handleApiRequest(
             users,
             settings: {
               sheetUrl: '',
-              refs: refMeta && typeof refMeta === 'object' ? refMeta : {},
+              refs: scopedMeta,
               catalog: normalizeCatalog(catalog),
             },
           },
         },
       };
     } catch (err) {
-      return clientError('GET /workspace', err);
-    }
-  }
-
-  // --- POST /api/workspace/replace (Push — Administrator verified on server) ---
-  if (method === 'POST' && subpath === '/workspace/replace') {
-    const conn = getClient();
-    if ('result' in conn) return conn.result;
-    const { client } = conn;
-
-    try {
-      const auth = await requireAdmin(client, authHeader);
-      if ('result' in auth) return auth.result;
-
-      const payload = (body ?? {}) as Record<string, unknown>;
-      const rawScans = Array.isArray(payload.scans) ? payload.scans : [];
-      const rawRefs = Array.isArray(payload.refs) ? payload.refs : [];
-      const rawDups = Array.isArray(payload.dups) ? payload.dups : [];
-      const rawLogs = Array.isArray(payload.logs) ? payload.logs : [];
-      const rawUsers = Array.isArray(payload.users) ? payload.users : null;
-      const rawSettings = (payload.settings ?? {}) as { refs?: unknown; catalog?: unknown };
-
-      const scans: ScanRow[] = [];
-      const seenScans = new Set<string>();
-      for (const item of rawScans.slice(0, 10000)) {
-        const r = (item ?? {}) as Record<string, unknown>;
-        const id = normVin(r.id);
-        if (!id || id.length < 5 || !isLocation(r.loc) || seenScans.has(id)) continue;
-        const typeCheck = validateOptionalString(r.type, MAX_FIELD_LENGTH, 'Type');
-        if (!typeCheck.ok) {
-          return { status: 400, body: { ok: false, code: 'invalid', message: typeCheck.message } };
-        }
-        const statusCheck = validateOptionalString(r.status, MAX_FIELD_LENGTH, 'Status');
-        if (!statusCheck.ok) {
-          return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
-        }
-        const checksCheck = validateChecksForType(r.checks, typeCheck.value);
-        if (!checksCheck.ok) {
-          return { status: 400, body: { ok: false, code: 'invalid', message: checksCheck.message } };
-        }
-        seenScans.add(id);
-        scans.push({
-          id,
-          loc: r.loc,
-          model: str(r.model, MAX_FIELD_LENGTH),
-          color: str(r.color, MAX_FIELD_LENGTH),
-          type: typeCheck.value,
-          status: statusCheck.value,
-          checks: checksCheck.value,
-          wh: str(r.wh, MAX_FIELD_LENGTH),
-          lot: str(r.lot, MAX_FIELD_LENGTH),
-          rem: str(r.rem, 500),
-          scanned_by: str(r.by, MAX_FIELD_LENGTH) || 'Operator',
-          at: num(r.at),
-          sync: isSyncStatus(r.sync) ? r.sync : 'synced',
-        });
-      }
-
-      const refs: RefRow[] = [];
-      const seenRefs = new Set<string>();
-      for (const item of rawRefs.slice(0, 20000)) {
-        const r = (item ?? {}) as Record<string, unknown>;
-        const id = normVin(r.id);
-        if (!id || !isLocation(r.loc)) continue;
-        const key = `${r.loc}|${id}`;
-        if (seenRefs.has(key)) continue;
-        seenRefs.add(key);
-        refs.push({
-          loc: r.loc,
-          id,
-          model: str(r.model, 120),
-          color: str(r.color, 120),
-        });
-      }
-
-      const dups: DupRow[] = [];
-      for (const item of rawDups.slice(0, 500)) {
-        const r = (item ?? {}) as Record<string, unknown>;
-        const id = str(r.id, 120);
-        const vin = normVin(r.vin);
-        if (!id || !vin || !isLocation(r.loc)) continue;
-        dups.push({
-          id,
-          vin,
-          attempted_by: str(r.by, 120) || 'Operator',
-          at: num(r.at),
-          loc: r.loc,
-        });
-      }
-
-      const logs: LogRow[] = [];
-      for (const item of rawLogs.slice(0, 500)) {
-        const r = (item ?? {}) as Record<string, unknown>;
-        const id = str(r.id, 120);
-        if (!id) continue;
-        logs.push({
-          id,
-          actor: str(r.user, 120) || 'System',
-          act: str(r.act, 200) || 'Activity',
-          vin: str(r.vin, 120),
-          status: isLogStatus(r.status) ? r.status : 'OK',
-          at: num(r.at),
-        });
-      }
-
-      const delResults = await Promise.all([
-        client.from('vin_scans').delete().neq('id', ''),
-        client.from('vin_refs').delete().neq('id', ''),
-        client.from('vin_dups').delete().neq('id', ''),
-        client.from('vin_logs').delete().neq('id', ''),
-      ]);
-      for (const r of delResults) {
-        if (r.error) throw r.error;
-      }
-
-      for (const batch of chunk(scans)) {
-        const { error } = await client.from('vin_scans').upsert(batch, { onConflict: 'id' });
-        if (error) throw error;
-      }
-      for (const batch of chunk(refs)) {
-        const { error } = await client.from('vin_refs').upsert(batch, { onConflict: 'loc,id' });
-        if (error) throw error;
-      }
-      for (const batch of chunk(dups)) {
-        const { error } = await client.from('vin_dups').upsert(batch, { onConflict: 'id' });
-        if (error) throw error;
-      }
-      for (const batch of chunk(logs)) {
-        const { error } = await client.from('vin_logs').upsert(batch, { onConflict: 'id' });
-        if (error) throw error;
-      }
-
-      if (rawUsers && rawUsers.length > 0) {
-        const existingUsers = await readConfig<StoredUser[]>(client, 'users', []);
-        const existingById = new Map(existingUsers.map((u) => [u.id, u]));
-        const nextUsers: StoredUser[] = [];
-        for (const item of rawUsers.slice(0, 200)) {
-          const r = (item ?? {}) as Record<string, unknown>;
-          const id = str(r.id, 120);
-          const name = str(r.name, 120);
-          const email = str(r.email, 160).toLowerCase();
-          if (!id || !name || !email || !isRole(r.role)) continue;
-          const locVal = r.loc === '' ? '' : isLocation(r.loc) ? r.loc : '';
-          const prev = existingById.get(id);
-          const plainPw = typeof r.password === 'string' && r.password.length >= 8 ? r.password : '';
-          nextUsers.push({
-            id,
-            name,
-            email,
-            passwordHash: plainPw ? hashPassword(plainPw) : prev?.passwordHash,
-            role: r.role,
-            active: Boolean(r.active),
-            loc: locVal,
-            createdAt: num(r.createdAt),
-          });
-        }
-        // Always ensure the authenticated admin executing the push stays an active admin
-        if (!nextUsers.some((u) => u.id === auth.user.id && u.role === 'admin' && u.active)) {
-          nextUsers.unshift(auth.user);
-        }
-        await writeConfig(client, 'users', nextUsers);
-      }
-
-      const refMeta =
-        rawSettings.refs && typeof rawSettings.refs === 'object' ? rawSettings.refs : {};
-      await writeConfig(client, 'ref_meta', refMeta);
-      const catalogToSave =
-        rawSettings.catalog === undefined
-          ? { models: [], colors: [], types: [], statuses: [] }
-          : validateCatalogInput(rawSettings.catalog);
-      if ('ok' in catalogToSave && !catalogToSave.ok) {
-        return { status: 400, body: { ok: false, code: 'invalid', message: catalogToSave.message } };
-      }
-      await writeConfig(
-        client,
-        'catalog',
-        'catalog' in catalogToSave ? catalogToSave.catalog : catalogToSave,
-      );
-
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          counts: {
-            scans: scans.length,
-            refs: refs.length,
-            dups: dups.length,
-            logs: logs.length,
-          },
-        },
-      };
-    } catch (err) {
-      return clientError('POST /workspace/replace', err);
+      return clientError('GET /sync', err);
     }
   }
 
@@ -1112,8 +1021,38 @@ export async function handleApiRequest(
         sync: isSyncStatus(r.sync) ? r.sync : 'synced',
       };
 
+      const checkExisting = async (): Promise<ApiResult | null> => {
+        const { data: existing, error: readErr } = await client
+          .from('vin_scans')
+          .select('*')
+          .eq('id', row.id)
+          .maybeSingle();
+        if (readErr) throw readErr;
+        if (!existing) return null;
+        if (isSameScanData(existing as ScanRow, row)) {
+          return { status: 200, body: { ok: true, id: row.id, duplicate: true, matched: true } };
+        }
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            code: 'duplicate',
+            message: `VIN ${row.id} already exists in ${String((existing as ScanRow).loc || 'Supabase')} with different details.`,
+          },
+        };
+      };
+
+      const existingConflict = await checkExisting();
+      if (existingConflict) return existingConflict;
+
       const { error } = await client.from('vin_scans').insert(row);
-      if (error) throw error;
+      if (error) {
+        if ((error as { code?: string }).code === '23505') {
+          const raced = await checkExisting();
+          if (raced) return raced;
+        }
+        throw error;
+      }
       return { status: 201, body: { ok: true, id: row.id } };
     } catch (err) {
       return clientError('POST /scans', err);

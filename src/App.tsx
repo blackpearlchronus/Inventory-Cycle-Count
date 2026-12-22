@@ -11,6 +11,11 @@ import {
   Menu,
   X,
   Download,
+  Wifi,
+  WifiOff,
+  Loader2,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { useInventoryStore } from './hooks/useInventoryStore';
 import {
@@ -43,6 +48,7 @@ export default function App() {
   const store = useInventoryStore();
   const [activeTab, setActiveTab] = useState<TabId>('scan');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false);
 
   const currentUser = store.currentUser;
   const allowedTabs = currentUser ? ROLE_TABS[currentUser.role] : [];
@@ -58,6 +64,9 @@ export default function App() {
       <LoginView
         users={store.state.users}
         supabaseStatus={store.supabaseStatus}
+        connectionState={store.connectionState}
+        unsyncedCount={store.unsyncedCount}
+        sessionNotice={store.sessionNotice}
         onSignIn={store.signInWithEmail}
         onBootstrapAdmin={store.bootstrapFirstAdmin}
         onQuickSwitch={store.switchUser}
@@ -93,6 +102,15 @@ export default function App() {
   const handleSelectTab = (tab: TabId) => {
     setActiveTab(tab);
     setDrawerOpen(false);
+  };
+
+  const handleSignOutRequest = () => {
+    if (store.unsyncedCount > 0) {
+      setDrawerOpen(false);
+      setConfirmSignOutOpen(true);
+    } else {
+      store.signOut();
+    }
   };
 
   const handleHeaderExport = () => {
@@ -178,7 +196,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={store.signOut}
+            onClick={handleSignOutRequest}
             className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -232,8 +250,51 @@ export default function App() {
             </div>
           </div>
 
-          {/* Zone 2: Location scope filter */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 2: Connection status, unsynced count, and location scope */}
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('rec')}
+              title={
+                store.unsyncedCount > 0
+                  ? `${store.unsyncedCount} unsynced scan(s) — click to review or retry`
+                  : `Connection status: ${store.connectionState}`
+              }
+              className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80 ${
+                store.connectionState === 'online'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : store.connectionState === 'reconnecting'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-red-700 dark:text-red-400'
+              }`}
+            >
+              {store.connectionState === 'online' ? (
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+              ) : store.connectionState === 'reconnecting' ? (
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline capitalize">{store.connectionState}</span>
+              {store.unsyncedCount > 0 && (
+                <span className="tabular-nums text-amber-700 dark:text-amber-400 font-semibold">
+                  · {store.unsyncedCount} unsynced
+                </span>
+              )}
+            </button>
+
+            {store.unsyncedCount > 0 && store.hasServerSession && (
+              <button
+                type="button"
+                disabled={store.syncingOutbox}
+                onClick={() => void store.retryAllUnsynced()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 shrink-0 ${store.syncingOutbox ? 'animate-spin' : ''}`} />
+                <span>Retry all</span>
+              </button>
+            )}
+
             {isAdmin ? (
               <select
                 aria-label="Filter workspace by location"
@@ -253,7 +314,7 @@ export default function App() {
                 ))}
               </select>
             ) : (
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
+              <span className="hidden sm:inline text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap">
                 {currentUser.loc || 'No location'}
               </span>
             )}
@@ -287,6 +348,33 @@ export default function App() {
         </header>
 
         <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {store.migrationProgress && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-6 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl px-4 py-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-3 text-sm">
+                <div className="flex items-center gap-2 font-medium text-blue-900 dark:text-blue-200">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span className="tabular-nums">
+                    Uploading {store.migrationProgress.total} saved{' '}
+                    {store.migrationProgress.total === 1 ? 'record' : 'records'}
+                  </span>
+                </div>
+                <span className="text-xs font-semibold tabular-nums text-blue-700 dark:text-blue-300">
+                  {store.migrationProgress.done} / {store.migrationProgress.total}
+                </span>
+              </div>
+              <progress
+                max={Math.max(1, store.migrationProgress.total)}
+                value={store.migrationProgress.done}
+                aria-label="Migration upload progress"
+                className="w-full h-1.5 rounded-full overflow-hidden accent-blue-600 dark:accent-blue-500 [&::-webkit-progress-bar]:bg-blue-100 dark:[&::-webkit-progress-bar]:bg-blue-900/50 [&::-webkit-progress-value]:bg-blue-600 dark:[&::-webkit-progress-value]:bg-blue-500 [&::-moz-progress-bar]:bg-blue-600 dark:[&::-moz-progress-bar]:bg-blue-500"
+              />
+            </div>
+          )}
+
           {safeTab === 'scan' && (
             <ScanView
               currentUser={currentUser}
@@ -306,6 +394,10 @@ export default function App() {
               currentUser={currentUser}
               scopedScans={store.scopedScans}
               effectiveLocationFilter={store.effectiveLocationFilter}
+              hasServerSession={store.hasServerSession}
+              syncingOutbox={store.syncingOutbox}
+              onRetryScan={store.retryScan}
+              onRetryAllUnsynced={store.retryAllUnsynced}
               onUpdateSync={store.updateScanSync}
               onMarkAllSynced={store.markAllPendingSynced}
               onDeleteScan={store.deleteScan}
@@ -366,16 +458,66 @@ export default function App() {
               onImportBackup={store.importBackupJson}
               onLoadSampleData={store.loadSampleData}
               onClearInventoryData={store.clearInventoryData}
-              supabaseStatus={store.supabaseStatus}
-              hasServerSession={store.hasServerSession}
-              cloudBusy={store.cloudBusy}
-              onCheckSupabase={store.checkSupabaseConnection}
-              onPushSupabase={store.pushLocalToSupabase}
-              onPullSupabase={store.pullFromSupabase}
+              requirePassword={Boolean(store.supabaseStatus?.configured)}
             />
           )}
         </main>
       </div>
+
+      {/* Sign-out warning modal when unsynced scans exist */}
+      {confirmSignOutOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="signout-warning-title"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h2 id="signout-warning-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Unsynced scans waiting
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 tabular-nums">
+                  {store.unsyncedCount} {store.unsyncedCount === 1 ? 'scan has' : 'scans have'} not synced to Supabase yet. Your scans will <strong>not</strong> be deleted if you sign out — sign back in later to finish syncing.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSignOutOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                Keep signed in
+              </button>
+              {store.hasServerSession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void store.retryAllUnsynced();
+                    setConfirmSignOutOpen(false);
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white whitespace-nowrap"
+                >
+                  Retry sync now
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSignOutOpen(false);
+                  store.signOut();
+                }}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
+              >
+                Sign out anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

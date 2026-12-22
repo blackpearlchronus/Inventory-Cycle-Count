@@ -29,6 +29,10 @@ interface RecordsViewProps {
   currentUser: UserProfile;
   scopedScans: ScanRecord[];
   effectiveLocationFilter: LocationCode | '';
+  hasServerSession: boolean;
+  syncingOutbox: boolean;
+  onRetryScan: (vin: string) => void | Promise<void>;
+  onRetryAllUnsynced: () => void | Promise<void>;
   onUpdateSync: (vin: string, sync: SyncStatus) => void;
   onMarkAllSynced: () => void;
   onDeleteScan: (vin: string) => void;
@@ -44,6 +48,10 @@ export function RecordsView({
   currentUser,
   scopedScans,
   effectiveLocationFilter,
+  hasServerSession,
+  syncingOutbox,
+  onRetryScan,
+  onRetryAllUnsynced,
   onUpdateSync,
   onMarkAllSynced,
   onDeleteScan,
@@ -178,33 +186,50 @@ export function RecordsView({
     const isSynced = row.sync === 'synced';
     const isFailed = row.sync === 'failed';
     return (
-      <div className="flex items-center gap-2 whitespace-nowrap">
-        <span
-          className={`inline-flex items-center gap-1 text-xs font-medium ${
-            isSynced
-              ? 'text-emerald-700 dark:text-emerald-400'
-              : isFailed
-                ? 'text-red-700 dark:text-red-400'
-                : 'text-amber-700 dark:text-amber-400'
-          }`}
-        >
-          {isSynced ? (
-            <CheckCircle2 className="w-3.5 h-3.5" />
-          ) : isFailed ? (
-            <AlertTriangle className="w-3.5 h-3.5" />
-          ) : (
-            <Clock className="w-3.5 h-3.5" />
-          )}
-          <span className="capitalize">{row.sync}</span>
-        </span>
-        {isAdmin && !isSynced && (
-          <button
-            type="button"
-            onClick={() => onUpdateSync(row.id, 'synced')}
-            className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+      <div className="space-y-0.5 whitespace-nowrap">
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 text-xs font-medium ${
+              isSynced
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : isFailed
+                  ? 'text-red-700 dark:text-red-400'
+                  : 'text-amber-700 dark:text-amber-400'
+            }`}
           >
-            Mark synced
-          </button>
+            {isSynced ? (
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            ) : isFailed ? (
+              <AlertTriangle className="w-3.5 h-3.5" />
+            ) : (
+              <Clock className="w-3.5 h-3.5" />
+            )}
+            <span className="capitalize">{row.sync}</span>
+          </span>
+          {hasServerSession && !isSynced && canScan(currentUser.role) && (
+            <button
+              type="button"
+              disabled={syncingOutbox}
+              onClick={() => void onRetryScan(row.id)}
+              className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap disabled:opacity-50"
+            >
+              Retry
+            </button>
+          )}
+          {isAdmin && !isSynced && (
+            <button
+              type="button"
+              onClick={() => onUpdateSync(row.id, 'synced')}
+              className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:underline whitespace-nowrap"
+            >
+              Mark synced
+            </button>
+          )}
+        </div>
+        {isFailed && row.syncError && (
+          <div className="text-[11px] text-red-600 dark:text-red-400 max-w-[220px] truncate" title={row.syncError}>
+            {row.syncError}
+          </div>
         )}
       </div>
     );
@@ -329,13 +354,25 @@ export function RecordsView({
               </button>
             </div>
 
+            {hasServerSession && pendingCount > 0 && canScan(currentUser.role) && (
+              <button
+                type="button"
+                disabled={syncingOutbox}
+                onClick={() => void onRetryAllUnsynced()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingOutbox ? 'animate-spin' : ''}`} />
+                <span>{syncingOutbox ? 'Retrying…' : 'Retry all'}</span>
+              </button>
+            )}
+
             {isAdmin && pendingCount > 0 && (
               <button
                 type="button"
                 onClick={onMarkAllSynced}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Mark all synced</span>
               </button>
             )}
@@ -373,7 +410,7 @@ export function RecordsView({
             {effectiveLocationFilter ? ` · ${effectiveLocationFilter}` : ' · All locations'}
           </span>
           {pendingCount > 0 && (
-            <span>{pendingCount} awaiting sheet sync</span>
+            <span className="text-amber-700 dark:text-amber-400 font-medium">{pendingCount} unsynced</span>
           )}
         </div>
       </div>
@@ -422,7 +459,7 @@ export function RecordsView({
                   Location
                 </button>
               </th>
-              <th className="py-2.5 px-3 whitespace-nowrap">Sheet sync</th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Sync status</th>
               {isAdmin && <th className="py-2.5 px-6 whitespace-nowrap text-right">Action</th>}
             </tr>
           </thead>

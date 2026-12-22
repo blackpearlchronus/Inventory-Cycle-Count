@@ -12,14 +12,11 @@ import {
   Plus,
   X,
   ArrowRightLeft,
-  Cloud,
-  RefreshCw,
 } from 'lucide-react';
 import type {
   ActivityLog,
   CatalogKind,
   LocationCode,
-  SupabaseStatus,
   UnitCatalog,
   UserProfile,
   UserRole,
@@ -52,12 +49,7 @@ interface UsersViewProps {
   onImportBackup: (file: File) => Promise<{ ok: true } | { ok: false; message: string }>;
   onLoadSampleData: () => void;
   onClearInventoryData: () => void;
-  supabaseStatus: SupabaseStatus | null;
-  hasServerSession: boolean;
-  cloudBusy: boolean;
-  onCheckSupabase: () => Promise<SupabaseStatus>;
-  onPushSupabase: () => Promise<{ ok: true; message: string } | { ok: false; message: string }>;
-  onPullSupabase: () => Promise<{ ok: true; message: string } | { ok: false; message: string }>;
+  requirePassword: boolean;
 }
 
 export function UsersView({
@@ -76,12 +68,7 @@ export function UsersView({
   onImportBackup,
   onLoadSampleData,
   onClearInventoryData,
-  supabaseStatus,
-  hasServerSession,
-  cloudBusy,
-  onCheckSupabase,
-  onPushSupabase,
-  onPullSupabase,
+  requirePassword,
 }: UsersViewProps) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -104,8 +91,6 @@ export function UsersView({
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
-  const [cloudMsg, setCloudMsg] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
-  const [confirmPush, setConfirmPush] = useState(false);
 
   const [logQuery, setLogQuery] = useState('');
   const backupInputRef = useRef<HTMLInputElement>(null);
@@ -128,7 +113,7 @@ export function UsersView({
       setPassword('');
       setRole('viewer');
       setLoc('');
-      setCreateMsg({ kind: 'ok', text: 'User account created in this local workspace.' });
+      setCreateMsg({ kind: 'ok', text: 'User account created.' });
     } else {
       setCreateMsg({ kind: 'bad', text: res.message });
     }
@@ -171,7 +156,7 @@ export function UsersView({
           Create user
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-          Add an operator profile to switch roles and test location-scoped access locally.
+          Add an operator profile and assign role-based, location-scoped access.
         </p>
 
         <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -207,15 +192,15 @@ export function UsersView({
 
           <div>
             <label htmlFor="cu-pw" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-              Password{supabaseStatus?.schemaReady ? '' : ' (optional)'}
+              Password{requirePassword ? '' : ' (optional)'}
             </label>
             <input
               id="cu-pw"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              required={Boolean(supabaseStatus?.schemaReady)}
-              minLength={supabaseStatus?.schemaReady ? 8 : undefined}
+              required={requirePassword}
+              minLength={requirePassword ? 8 : undefined}
               autoComplete="new-password"
               placeholder="8+ characters"
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100"
@@ -606,125 +591,6 @@ export function UsersView({
           <div className="px-6 py-2.5 text-xs text-slate-600 dark:text-slate-300 border-t border-slate-200 dark:border-slate-800">
             {catalogMsg}
           </div>
-        )}
-      </section>
-
-      <section className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Supabase sync
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {supabaseStatus?.message ?? 'Check whether your server-side Supabase connection is ready.'}
-            </p>
-          </div>
-          {supabaseStatus && (
-            <span
-              className={`text-xs font-semibold whitespace-nowrap ${
-                supabaseStatus.connected && supabaseStatus.schemaReady
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : supabaseStatus.configured
-                    ? 'text-amber-700 dark:text-amber-400'
-                    : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              {supabaseStatus.connected && supabaseStatus.schemaReady
-                ? 'Connected'
-                : supabaseStatus.connected
-                  ? 'Tables needed'
-                  : supabaseStatus.configured
-                    ? 'Attention needed'
-                    : 'Local only'}
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={cloudBusy}
-            onClick={async () => {
-              setCloudMsg(null);
-              const status = await onCheckSupabase();
-              setCloudMsg({
-                kind: status.connected && status.schemaReady ? 'ok' : 'bad',
-                text: status.message,
-              });
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${cloudBusy ? 'animate-spin' : ''}`} />
-            <span>Check connection</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={cloudBusy || !supabaseStatus?.schemaReady || !hasServerSession}
-            onClick={async () => {
-              setCloudMsg(null);
-              const res = await onPullSupabase();
-              setCloudMsg({ kind: res.ok ? 'ok' : 'bad', text: res.message });
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Pull from Supabase</span>
-          </button>
-
-          {confirmPush ? (
-            <span className="inline-flex items-center gap-2 text-xs pl-1">
-              <button
-                type="button"
-                disabled={cloudBusy}
-                onClick={async () => {
-                  setConfirmPush(false);
-                  setCloudMsg(null);
-                  const res = await onPushSupabase();
-                  setCloudMsg({ kind: res.ok ? 'ok' : 'bad', text: res.message });
-                }}
-                className="font-semibold text-blue-700 dark:text-blue-400 hover:underline disabled:opacity-50"
-              >
-                Confirm overwrite
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmPush(false)}
-                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-              >
-                Cancel
-              </button>
-            </span>
-          ) : (
-            <button
-              type="button"
-              disabled={cloudBusy || !supabaseStatus?.schemaReady || !hasServerSession}
-              onClick={() => setConfirmPush(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white whitespace-nowrap disabled:opacity-50"
-            >
-              <Cloud className="w-3.5 h-3.5" />
-              <span>Push local data</span>
-            </button>
-          )}
-        </div>
-
-        {supabaseStatus?.schemaReady && !hasServerSession && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">
-            Sign out and sign in with your Administrator password to verify your server session before using Pull or Push.
-          </p>
-        )}
-
-        {cloudMsg && (
-          <p
-            role={cloudMsg.kind === 'bad' ? 'alert' : 'status'}
-            className={`text-xs ${
-              cloudMsg.kind === 'ok'
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : 'text-amber-700 dark:text-amber-400'
-            }`}
-          >
-            {cloudMsg.text}
-          </p>
         )}
       </section>
 

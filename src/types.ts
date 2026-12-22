@@ -4,6 +4,7 @@ export type LocationCode = (typeof LOCATIONS)[number];
 export type UserRole = 'admin' | 'encoder' | 'viewer';
 export type TabId = 'scan' | 'rec' | 'match' | 'dash' | 'users';
 export type SyncStatus = 'pending' | 'synced' | 'failed';
+export type ConnectionState = 'online' | 'offline' | 'reconnecting';
 export type LogStatus = 'OK' | 'BLOCKED' | 'WARN' | 'ERROR';
 
 export const ROLE_TABS: Record<UserRole, TabId[]> = {
@@ -88,6 +89,7 @@ export interface ScanRecord {
   by: string;
   at: number;
   sync: SyncStatus;
+  syncError?: string;
   loc: LocationCode;
 }
 

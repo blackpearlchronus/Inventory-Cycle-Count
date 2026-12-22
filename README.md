@@ -8,7 +8,15 @@ Web application for TriMotors Technology Corporation vehicle inventory cycle cou
 - **Scanned Records**: Searchable, sortable, paginated table with **Type**, **Status**, **Checklist** summary (click to expand inline item-by-item `Yes`/`No` details), sync-status and checklist filters (`Complete`, `Incomplete`, `N/A`), plus **Export Excel** (`.xlsx`) and **Export CSV** (`.csv`) using the full 25-column formula-safe report format.
 - **VIN Matching**: Upload reference manifests (`.xlsx`, `.xls`, `.csv`), download location-scoped templates, inspect Matched / Unmatched / Unscanned / Ref Duplicates, and export each bucket to Excel. Matched and Unmatched tables scroll horizontally on mobile with a sticky left **VIN** column and show **Location**, **Model**, **Color**, **Type**, **Status**, **Warehouse**, **Lot**, **Remarks**, all 14 checklist items (`Yes`, `No`, or `-` for N/A), and **Scanned by**.
 - **Dashboard**: Per-location KPIs, completion bar, Matched vs Unmatched chart, stacked **Daily scanned qty per location** chart and table, and breakdown charts for **Model**, **Location**, **Warehouse**, **Type**, and **Status**.
-- **User Management (Admin only)**: Manage operator accounts, roles (`admin`, `encoder`, `viewer`), assigned locations, Supabase Pull/Push sync, JSON backup/restore, activity logs, and the **Unit catalog (Models, Colors, Types, Status)**.
+- **User Management (Admin only)**: Manage operator accounts, roles (`admin`, `encoder`, `viewer`), assigned locations, JSON backup/restore, activity logs, and the **Unit catalog (Models, Colors, Types, Status)**. All changes sync to Supabase automatically — there is no manual Pull/Push sync panel.
+
+## Automatic Sync & Offline Outbox
+
+- **Header Status & Retry (All Roles)**: The top bar displays a live connection badge (**Online**, **Offline**, or **Reconnecting**), the count of unsynced scans, and a **Retry all** button whenever unsynced scans exist.
+- **Automatic Persistence**: Every change is saved automatically via a durable outbox with exponential backoff retry: scans, duplicate attempts, activity logs, the unit catalog (models, colors, types, status), reference files, and user changes (passwords are never stored in browser `localStorage`).
+- **Role-Scoped Auto-Refresh**: After sign-in and on a 30-second timer (plus browser `online`, focus, and tab-visibility events), the app pulls fresh data from `GET /api/sync` scoped to the user's role and location, merging without overwriting any unsynced local scans.
+- **One-Time Browser Migration**: The first time a signed-in user opens the updated app, any records already saved in `localStorage` that do not yet exist on Supabase are queued and uploaded automatically (skipping VINs already on the server). A progress banner (`Uploading X saved records`) tracks completion, and pending migration items are cleared from `localStorage` only after the server confirms them.
+- **Shift Sessions & Safe Sign-Out**: Server tokens are stored in `sessionStorage` for a 12-hour shift so page refreshes keep you signed in. On `401` expiry you are asked to sign in again without losing unsynced scans, and signing out with unsynced scans shows a warning without deleting them.
 
 ## Unit Catalog (Models, Colors, Types, Status)
 
@@ -61,18 +69,18 @@ Existing scan rows are preserved and display blank `type`/`status` and `-` in al
 
 All `/api/*` requests are routed to `netlify/functions/api.ts` (via `netlify.toml` before the SPA fallback) and handled by `netlify/functions/_shared/apiHandler.ts`. Local development mounts the exact same handler inside `server.ts`.
 
-- `GET /api/supabase/status` — Connection & schema check.
+- `GET /api/supabase/status` — Connection & schema check for the header status badge (exposes no keys or secrets).
 - `POST /api/auth/bootstrap` — One-time creation of the first Administrator when `users` is empty.
-- `POST /api/auth/login` — Server-side `scrypt` login returning a signed Bearer session token (stored in memory only).
-- `GET /api/workspace` (Admin only) — Pull scans (including `type`, `status`, and sanitized `checks`), references, duplicates, logs, users, ref metadata, and catalog (including `types` and `statuses`).
-- `POST /api/workspace/replace` (Admin only) — Push workspace state to Supabase with server-side validation for strings, length limits, and `checks`.
-- `POST /api/scans` (Admin / Encoder) — Insert a scan record (validating optional `type`/`status` strings max 120 chars and `checks` as a plain object ≤ 4096 bytes with boolean values and only keys allowed for the record's type).
+- `POST /api/auth/login` — Server-side `scrypt` login returning a signed 12-hour Bearer session token.
+- `GET /api/sync` (All signed-in roles) — Role- and location-scoped workspace sync returning scans (including `type`, `status`, and sanitized `checks`), references, duplicates, logs, users, ref metadata, and catalog.
+- `POST /api/scans` (Admin / Encoder) — Idempotent scan insert (duplicate VIN with matching data returns `200`; validates optional `type`/`status` strings max 120 chars and `checks` as a plain object ≤ 4096 bytes with boolean values and only keys allowed for the record's type).
 - `PATCH /api/scans/:vin` (Admin only) — Update `sync`, `type`, `status`, and/or `checks` on a scan record (validating `checks` against the effective type and clearing `checks` to `{}` if the checklist type changes without new `checks`).
+- `POST /api/scans/mark-synced` (Admin only) — Mark pending/failed scans synced for the given scope.
 - `DELETE /api/scans/:vin` (Admin only) — Delete a scan record.
 - `PUT /api/catalog` (Admin only) — Validate, trim, de-duplicate, and save `models`, `colors`, `types`, and `statuses`.
 - `POST /api/dups`, `POST /api/logs`, `PUT/DELETE /api/refs/:loc`, `POST /api/inventory/clear`, `POST/PATCH/DELETE /api/users` — Inventory and user management routes.
 
-Supabase error logs record only `context`, `code`, `message`, `details`, and `hint` with any keys, JWTs, or Bearer tokens redacted.
+The legacy `GET /api/workspace` and `POST /api/workspace/replace` endpoints have been removed. Supabase error logs record only `context`, `code`, `message`, `details`, and `hint` with any keys, JWTs, or Bearer tokens redacted.
 
 ## Local Development & Deployment
 
