@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  ActivityLog,
-  CatalogKind,
-  InventoryState,
-  LocationCode,
-  LogStatus,
-  RefMeta,
-  RefRecord,
-  ScanRecord,
-  StickyScanFields,
-  SupabaseStatus,
-  SyncStatus,
-  UnitCatalog,
-  UserProfile,
-  UserRole,
+import {
+  getChecklistForType,
+  type ActivityLog,
+  type CatalogKind,
+  type InventoryState,
+  type LocationCode,
+  type LogStatus,
+  type RefMeta,
+  type RefRecord,
+  type ScanRecord,
+  type StickyScanFields,
+  type SupabaseStatus,
+  type SyncStatus,
+  type UnitCatalog,
+  type UserProfile,
+  type UserRole,
 } from '../types';
 import { createSampleDataset, normalizeVin, uid } from '../utils/inventory';
 import {
@@ -111,13 +112,30 @@ function normalizeCatalog(raw: unknown): UnitCatalog {
   };
 }
 
+function normalizeChecks(raw: unknown, type: string): Record<string, boolean> {
+  const allowed = getChecklistForType(type);
+  if (allowed.length === 0 || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, boolean> = {};
+  for (const item of allowed) {
+    if (typeof obj[item] === 'boolean') {
+      out[item] = obj[item];
+    }
+  }
+  return out;
+}
+
 function normalizeScanRecord(raw: ScanRecord): ScanRecord {
+  const type = typeof raw.type === 'string' ? raw.type : '';
   return {
     ...raw,
     model: typeof raw.model === 'string' ? raw.model : '',
     color: typeof raw.color === 'string' ? raw.color : '',
-    type: typeof raw.type === 'string' ? raw.type : '',
+    type,
     status: typeof raw.status === 'string' ? raw.status : '',
+    checks: normalizeChecks(raw.checks, type),
     wh: typeof raw.wh === 'string' ? raw.wh : '',
     lot: typeof raw.lot === 'string' ? raw.lot : '',
     rem: typeof raw.rem === 'string' ? raw.rem : '',
@@ -213,6 +231,7 @@ export interface AddScanInput {
   color: string;
   type: string;
   status: string;
+  checks?: Record<string, boolean>;
   wh: string;
   lot: string;
   rem: string;
@@ -499,12 +518,20 @@ export function useInventoryStore() {
         return { ok: false, reason: 'duplicate', existing };
       }
 
+      const trimmedType = input.type.trim();
+      const allowedItems = getChecklistForType(trimmedType);
+      const checks: Record<string, boolean> = {};
+      for (const item of allowedItems) {
+        checks[item] = input.checks?.[item] === true;
+      }
+
       const record: ScanRecord = {
         id: vin,
         model: input.model.trim(),
         color: input.color.trim(),
-        type: input.type.trim(),
+        type: trimmedType,
         status: input.status.trim(),
+        checks,
         wh: input.wh.trim(),
         lot: input.lot.trim(),
         rem: input.rem.trim(),

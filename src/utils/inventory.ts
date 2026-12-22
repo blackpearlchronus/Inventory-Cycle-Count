@@ -1,12 +1,14 @@
 import * as XLSX from 'xlsx';
-import type {
-  ActivityLog,
-  DuplicateAttempt,
-  InventoryState,
-  LocationCode,
-  MatchStats,
-  RefRecord,
-  ScanRecord,
+import {
+  ALL_CHECKLIST_ITEMS,
+  formatChecklistValue,
+  type ActivityLog,
+  type DuplicateAttempt,
+  type InventoryState,
+  type LocationCode,
+  type MatchStats,
+  type RefRecord,
+  type ScanRecord,
 } from '../types';
 
 export function normalizeVin(v: string | undefined | null): string {
@@ -101,27 +103,63 @@ export function groupDailyCountsByLocation(scans: ScanRecord[]): DailyLocationRo
   return Array.from(buckets.values()).sort((a, b) => a.sortKey - b.sortKey);
 }
 
-export function exportScansToXlsx(rows: ScanRecord[], label = 'cycle-count'): string {
+/**
+ * Guards spreadsheet cells against formula injection by prefixing values that
+ * begin with '=', '+', '-', or '@' with a single quote so Excel/Sheets treat
+ * them strictly as text.
+ */
+export function sanitizeSpreadsheetCell(value: unknown): string {
+  const s = String(value ?? '');
+  if (/^[=+\-@]/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+export const SCAN_EXPORT_HEADERS: readonly string[] = [
+  'VIN',
+  'Location',
+  'Model',
+  'Color',
+  'Type',
+  'Status',
+  'Warehouse',
+  'Lot',
+  'Remarks',
+  ...ALL_CHECKLIST_ITEMS,
+  'Scanned By',
+  'Date/Time',
+];
+
+export function buildScanExportRow(r: ScanRecord): Record<string, string> {
+  const row: Record<string, string> = {
+    VIN: sanitizeSpreadsheetCell(r.id),
+    Location: sanitizeSpreadsheetCell(r.loc),
+    Model: sanitizeSpreadsheetCell(r.model),
+    Color: sanitizeSpreadsheetCell(r.color),
+    Type: sanitizeSpreadsheetCell(r.type ?? ''),
+    Status: sanitizeSpreadsheetCell(r.status ?? ''),
+    Warehouse: sanitizeSpreadsheetCell(r.wh),
+    Lot: sanitizeSpreadsheetCell(r.lot),
+    Remarks: sanitizeSpreadsheetCell(r.rem),
+  };
+  for (const item of ALL_CHECKLIST_ITEMS) {
+    // Checklist cells intentionally use literal 'Yes', 'No', or '-' (N/A)
+    row[item] = formatChecklistValue(r.type, r.checks, item);
+  }
+  row['Scanned By'] = sanitizeSpreadsheetCell(r.by);
+  row['Date/Time'] = sanitizeSpreadsheetCell(new Date(r.at).toLocaleString());
+  return row;
+}
+
+export function exportScansToXlsx(rows: ScanRecord[], label = 'cycle-count', sheetName = 'Scanned'): string {
   const data = [...rows]
     .sort((a, b) => a.at - b.at)
-    .map((r) => ({
-      'VIN Number': r.id,
-      Model: r.model,
-      Color: r.color,
-      Type: r.type ?? '',
-      Status: r.status ?? '',
-      Location: r.loc,
-      Warehouse: r.wh,
-      'Lot Number': r.lot,
-      Remarks: r.rem,
-      'Scanned By': r.by,
-      'Date Scanned': new Date(r.at).toLocaleString(),
-      'Sync Status': r.sync,
-    }));
+    .map(buildScanExportRow);
 
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(data);
-  XLSX.utils.book_append_sheet(wb, ws, 'Scanned');
+  const ws = XLSX.utils.json_to_sheet(data, { header: [...SCAN_EXPORT_HEADERS] });
+  XLSX.utils.book_append_sheet(wb, ws, sheetName);
   const filename = `${label}-${new Date().toISOString().slice(0, 10)}.xlsx`;
   XLSX.writeFile(wb, filename);
   return filename;
@@ -136,39 +174,11 @@ function escapeCsvCell(value: string): string {
 }
 
 export function exportScansToCsv(rows: ScanRecord[], label = 'cycle-count'): string {
-  const headers = [
-    'VIN Number',
-    'Model',
-    'Color',
-    'Type',
-    'Status',
-    'Location',
-    'Warehouse',
-    'Lot Number',
-    'Remarks',
-    'Scanned By',
-    'Date Scanned',
-    'Sync Status',
-  ];
-  const lines = [headers.join(',')];
+  const lines = [SCAN_EXPORT_HEADERS.map(escapeCsvCell).join(',')];
   for (const r of [...rows].sort((a, b) => a.at - b.at)) {
+    const obj = buildScanExportRow(r);
     lines.push(
-      [
-        r.id,
-        r.model,
-        r.color,
-        r.type ?? '',
-        r.status ?? '',
-        r.loc,
-        r.wh,
-        r.lot,
-        r.rem,
-        r.by,
-        new Date(r.at).toLocaleString(),
-        r.sync,
-      ]
-        .map(escapeCsvCell)
-        .join(','),
+      SCAN_EXPORT_HEADERS.map((h) => escapeCsvCell(obj[h] ?? '')).join(','),
     );
   }
   const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
@@ -186,9 +196,25 @@ export function exportMatchBucketToXlsx(
   bucket: 'matched' | 'unmatched' | 'unscanned' | 'dups',
   rows: Array<Record<string, string | number>>,
   locationLabel: string,
+  header?: readonly string[],
 ): string {
+  const safeRows = rows.map((row) => {
+    const out: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (ALL_CHECKLIST_ITEMS.includes(k) && (v === 'Yes' || v === 'No' || v === '-')) {
+        out[k] = v;
+      } else if (typeof v === 'string') {
+        out[k] = sanitizeSpreadsheetCell(v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  });
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(rows);
+  const ws = header
+    ? XLSX.utils.json_to_sheet(safeRows, { header: [...header] })
+    : XLSX.utils.json_to_sheet(safeRows);
   const sheetName =
     bucket === 'matched'
       ? 'Matched'
@@ -316,21 +342,21 @@ export function createSampleDataset(): Pick<InventoryState, 'scans' | 'refs' | '
   const refs: RefRecord[] = refSpecs.map(([id, model, color, loc]) => ({ id, model, color, loc }));
 
   const scans: ScanRecord[] = [
-    { id: 'MHFBB8CD0R0104201', model: 'Fortuner 2.8 LTD', color: 'Platinum White', type: 'SUV', status: 'Good', wh: 'WH-A1', lot: 'LOT-04', rem: 'Clear inspection', by: 'John Manzano', at: now - 3 * day + 3600000, sync: 'synced', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104202', model: 'Fortuner 2.8 LTD', color: 'Attitude Black', type: 'SUV', status: 'Good', wh: 'WH-A1', lot: 'LOT-04', rem: '', by: 'John Manzano', at: now - 3 * day + 5400000, sync: 'synced', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104203', model: 'Hilux Conquest', color: 'Emotional Red', type: 'Pickup', status: 'For Inspection', wh: 'WH-A2', lot: 'LOT-07', rem: 'Minor dust on hood', by: 'Maria Santos', at: now - 2 * day + 7200000, sync: 'synced', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104205', model: 'Innova Zenix', color: 'Silver Metallic', type: 'MPV', status: 'Good', wh: 'WH-A2', lot: 'LOT-09', rem: '', by: 'Maria Santos', at: now - 2 * day + 10800000, sync: 'pending', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104206', model: 'Raize 1.0 Turbo', color: 'Yellow SE', type: 'Crossover', status: 'Good', wh: 'WH-A3', lot: 'LOT-02', rem: '', by: 'Maria Santos', at: now - 1 * day + 3600000, sync: 'pending', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104201', model: 'Fortuner 2.8 LTD', color: 'Platinum White', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': true, Manual: true, Remote: true }, wh: 'WH-A1', lot: 'LOT-04', rem: 'Clear inspection', by: 'John Manzano', at: now - 3 * day + 3600000, sync: 'synced', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104202', model: 'Fortuner 2.8 LTD', color: 'Attitude Black', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': false, Manual: true, Remote: true }, wh: 'WH-A1', lot: 'LOT-04', rem: '', by: 'John Manzano', at: now - 3 * day + 5400000, sync: 'synced', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104203', model: 'Hilux Conquest', color: 'Emotional Red', type: 'SKD', status: 'For Inspection', checks: { 'O2 Sensor': true, 'Stepper Motor': true, 'Windshield Set': true, 'Small Box': true, 'Medium Box': false, 'Large Box': true }, wh: 'WH-A2', lot: 'LOT-07', rem: 'Minor dust on hood', by: 'Maria Santos', at: now - 2 * day + 7200000, sync: 'synced', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104205', model: 'Innova Zenix', color: 'Silver Metallic', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': true, Manual: true, Remote: true }, wh: 'WH-A2', lot: 'LOT-09', rem: '', by: 'Maria Santos', at: now - 2 * day + 10800000, sync: 'pending', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104206', model: 'Raize 1.0 Turbo', color: 'Yellow SE', type: 'SKD', status: 'Good', checks: { 'O2 Sensor': true, 'Stepper Motor': true, 'Windshield Set': true, 'Small Box': true, 'Medium Box': true, 'Large Box': true }, wh: 'WH-A3', lot: 'LOT-02', rem: '', by: 'Maria Santos', at: now - 1 * day + 3600000, sync: 'pending', loc: 'ALABANG' },
     // Unmatched scanned record
-    { id: 'MHFBB8CD0R0199901', model: 'Hilux Conquest', color: 'Pearl White', type: 'Pickup', status: 'In Transit', wh: 'WH-A1', lot: 'LOT-12', rem: 'Unit transferred from depot', by: 'John Manzano', at: now - 1 * day + 7200000, sync: 'failed', loc: 'ALABANG' },
-    { id: 'MHFBB8CD0R0104208', model: 'Vios 1.3 XLE', color: 'Jade Metallic', type: 'Sedan', status: 'Good', wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 2 * day + 4500000, sync: 'synced', loc: 'CDO' },
-    { id: 'MHFBB8CD0R0104209', model: 'Hilux G 4x4', color: 'Freedom White', type: 'Pickup', status: 'Good', wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 1 * day + 9000000, sync: 'pending', loc: 'CDO' },
-    { id: 'MHFBB8CD0R0104210', model: 'Fortuner 2.4 G', color: 'Gray Metallic', type: 'SUV', status: 'Good', wh: 'CDO-BAY2', lot: 'LOT-03', rem: '', by: 'Carlos Reyes', at: now - 14400000, sync: 'pending', loc: 'CDO' },
-    { id: 'MHFBB8CD0R0104212', model: 'Avanza 1.5 G', color: 'Dark Red Mica', type: 'MPV', status: 'Good', wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 10800000, sync: 'synced', loc: 'CEBU' },
-    { id: 'MHFBB8CD0R0104213', model: 'Innova 2.8 E', color: 'Blackish Red', type: 'MPV', status: 'Good', wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 7200000, sync: 'pending', loc: 'CEBU' },
-    { id: 'MHFBB8CD0R0104215', model: 'Rush 1.5 GRS', color: 'Pearl White', type: 'SUV', status: 'Good', wh: 'DVO-NORTH', lot: 'LOT-02', rem: '', by: 'John Manzano', at: now - 3600000, sync: 'pending', loc: 'DAVAO' },
+    { id: 'MHFBB8CD0R0199901', model: 'Hilux Conquest', color: 'Pearl White', type: 'SKD', status: 'In Transit', checks: { 'O2 Sensor': true, 'Stepper Motor': false, 'Windshield Set': true, 'Small Box': true, 'Medium Box': true, 'Large Box': false }, wh: 'WH-A1', lot: 'LOT-12', rem: 'Unit transferred from depot', by: 'John Manzano', at: now - 1 * day + 7200000, sync: 'failed', loc: 'ALABANG' },
+    { id: 'MHFBB8CD0R0104208', model: 'Vios 1.3 XLE', color: 'Jade Metallic', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': true, Manual: true, Remote: false }, wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 2 * day + 4500000, sync: 'synced', loc: 'CDO' },
+    { id: 'MHFBB8CD0R0104209', model: 'Hilux G 4x4', color: 'Freedom White', type: 'SKD', status: 'Good', checks: { 'O2 Sensor': true, 'Stepper Motor': true, 'Windshield Set': true, 'Small Box': true, 'Medium Box': true, 'Large Box': true }, wh: 'CDO-YARD', lot: 'LOT-01', rem: '', by: 'Carlos Reyes', at: now - 1 * day + 9000000, sync: 'pending', loc: 'CDO' },
+    { id: 'MHFBB8CD0R0104210', model: 'Fortuner 2.4 G', color: 'Gray Metallic', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': true, Manual: true, Remote: true }, wh: 'CDO-BAY2', lot: 'LOT-03', rem: '', by: 'Carlos Reyes', at: now - 14400000, sync: 'pending', loc: 'CDO' },
+    { id: 'MHFBB8CD0R0104212', model: 'Avanza 1.5 G', color: 'Dark Red Mica', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': true, Manual: true, Remote: true }, wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 10800000, sync: 'synced', loc: 'CEBU' },
+    { id: 'MHFBB8CD0R0104213', model: 'Innova 2.8 E', color: 'Blackish Red', type: 'SKD', status: 'Good', checks: { 'O2 Sensor': true, 'Stepper Motor': true, 'Windshield Set': true, 'Small Box': true, 'Medium Box': true, 'Large Box': true }, wh: 'CEB-MAIN', lot: 'LOT-05', rem: '', by: 'John Manzano', at: now - 7200000, sync: 'pending', loc: 'CEBU' },
+    { id: 'MHFBB8CD0R0104215', model: 'Rush 1.5 GRS', color: 'Pearl White', type: 'CBU', status: 'Good', checks: { 'Side Mirror': true, Tools: true, Battery: true, Key: true, Matting: true, 'Wheel (Spare)': true, Manual: true, Remote: true }, wh: 'DVO-NORTH', lot: 'LOT-02', rem: '', by: 'John Manzano', at: now - 3600000, sync: 'pending', loc: 'DAVAO' },
     // Unmatched in DAVAO
-    { id: 'MHFBB8CD0R0199902', model: 'Fortuner LTD', color: 'Silver Metallic', type: 'SUV', status: 'Hold', wh: 'DVO-NORTH', lot: 'LOT-08', rem: 'Pending manifest', by: 'John Manzano', at: now - 1800000, sync: 'failed', loc: 'DAVAO' },
+    { id: 'MHFBB8CD0R0199902', model: 'Fortuner LTD', color: 'Silver Metallic', type: 'CBU', status: 'Hold', checks: { 'Side Mirror': true, Tools: false, Battery: true, Key: true, Matting: false, 'Wheel (Spare)': false, Manual: false, Remote: true }, wh: 'DVO-NORTH', lot: 'LOT-08', rem: 'Pending manifest', by: 'John Manzano', at: now - 1800000, sync: 'failed', loc: 'DAVAO' },
   ];
 
   const dups: DuplicateAttempt[] = [

@@ -8,21 +8,27 @@ import {
   Trash2,
   FileSpreadsheet,
 } from 'lucide-react';
-import type {
-  LocationCode,
-  RefMeta,
-  RefRecord,
-  ScanRecord,
-  UserProfile,
-} from '../types';
-import { canExport, canUpload, LOCATIONS } from '../types';
 import {
+  ALL_CHECKLIST_ITEMS,
+  canExport,
+  canUpload,
+  formatChecklistValue,
+  LOCATIONS,
+  type LocationCode,
+  type RefMeta,
+  type RefRecord,
+  type ScanRecord,
+  type UserProfile,
+} from '../types';
+import {
+  buildScanExportRow,
   computeMatchStats,
   downloadRefTemplate,
   exportMatchBucketToXlsx,
   formatDateTime,
   normalizeVin,
   parseExcelFile,
+  SCAN_EXPORT_HEADERS,
 } from '../utils/inventory';
 
 interface MatchViewProps {
@@ -227,12 +233,23 @@ export function MatchView({
     [stats.unscannedRef, refMap, q],
   );
 
+  const matchesScanQuery = (s: ScanRecord) => {
+    if (!q) return true;
+    const checksText = ALL_CHECKLIST_ITEMS.map(
+      (item) => `${item}:${formatChecklistValue(s.type, s.checks, item)}`,
+    ).join(' ');
+    return `${s.id} ${s.loc} ${s.model} ${s.color} ${s.type} ${s.status} ${s.wh} ${s.lot} ${s.rem} ${s.by} ${checksText}`
+      .toLowerCase()
+      .includes(q);
+  };
+
   const unmatchedRows = useMemo(
     () =>
       stats.unmatchedScanned
         .map((vin) => scanMap.get(vin))
         .filter((s): s is ScanRecord => Boolean(s))
-        .filter((s) => !q || `${s.id} ${s.model} ${s.color} ${s.type} ${s.status} ${s.wh} ${s.loc} ${s.by}`.toLowerCase().includes(q)),
+        .filter(matchesScanQuery),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [stats.unmatchedScanned, scanMap, q],
   );
 
@@ -241,7 +258,8 @@ export function MatchView({
       stats.matched
         .map((vin) => scanMap.get(vin))
         .filter((s): s is ScanRecord => Boolean(s))
-        .filter((s) => !q || `${s.id} ${s.model} ${s.color} ${s.type} ${s.status} ${s.wh} ${s.loc} ${s.by}`.toLowerCase().includes(q)),
+        .filter(matchesScanQuery),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [stats.matched, scanMap, q],
   );
 
@@ -257,40 +275,23 @@ export function MatchView({
         'unscanned',
         unscannedRows.map((r) => ({ VIN: r.id, Model: r.model, Color: r.color, Location: r.loc })),
         locLabel,
+        ['VIN', 'Model', 'Color', 'Location'],
       );
       onLogExport(`unscanned (${unscannedRows.length})`);
     } else if (activeBucket === 'unmatched') {
       exportMatchBucketToXlsx(
         'unmatched',
-        unmatchedRows.map((r) => ({
-          VIN: r.id,
-          Model: r.model,
-          Color: r.color,
-          Type: r.type ?? '',
-          Status: r.status ?? '',
-          Warehouse: r.wh,
-          Lot: r.lot,
-          Location: r.loc,
-          'Scanned By': r.by,
-        })),
+        unmatchedRows.map(buildScanExportRow),
         locLabel,
+        SCAN_EXPORT_HEADERS,
       );
       onLogExport(`unmatched (${unmatchedRows.length})`);
     } else if (activeBucket === 'matched') {
       exportMatchBucketToXlsx(
         'matched',
-        matchedRows.map((r) => ({
-          VIN: r.id,
-          Model: r.model,
-          Color: r.color,
-          Type: r.type ?? '',
-          Status: r.status ?? '',
-          Warehouse: r.wh,
-          Location: r.loc,
-          'Scanned By': r.by,
-          'Date Scanned': formatDateTime(r.at),
-        })),
+        matchedRows.map(buildScanExportRow),
         locLabel,
+        SCAN_EXPORT_HEADERS,
       );
       onLogExport(`matched (${matchedRows.length})`);
     } else {
@@ -710,39 +711,90 @@ export function MatchView({
           )}
 
           {(activeBucket === 'unmatched' || activeBucket === 'matched') && (
-            <table className="w-full text-sm">
+            <table className="w-full text-sm border-separate border-spacing-0">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-6 whitespace-nowrap">VIN</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Model</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Color</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Type</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Status</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Warehouse</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">Location</th>
-                  <th className="py-2.5 px-6 whitespace-nowrap text-right">Scanned by</th>
+                <tr className="text-left text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <th className="sticky left-0 z-10 bg-white dark:bg-[#161B22] border-b border-r border-slate-200 dark:border-slate-800 py-2.5 pl-6 pr-4 whitespace-nowrap">
+                    VIN
+                  </th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Location</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Model</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Color</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Type</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Status</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Warehouse</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Lot</th>
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap">Remarks</th>
+                  {ALL_CHECKLIST_ITEMS.map((item) => (
+                    <th key={item} className="border-b border-slate-200 dark:border-slate-800 py-2.5 px-3 whitespace-nowrap text-center">
+                      {item}
+                    </th>
+                  ))}
+                  <th className="border-b border-slate-200 dark:border-slate-800 py-2.5 pl-3 pr-6 whitespace-nowrap text-right">
+                    Scanned by
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <tbody>
                 {(activeBucket === 'unmatched' ? unmatchedRows : matchedRows).length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                    <td
+                      colSpan={10 + ALL_CHECKLIST_ITEMS.length}
+                      className="py-10 px-6 text-center text-sm text-slate-500 dark:text-slate-400"
+                    >
                       Nothing to display in this category.
                     </td>
                   </tr>
                 ) : (
                   (activeBucket === 'unmatched' ? unmatchedRows : matchedRows).slice(0, 200).map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30">
-                      <td className="py-2.5 px-6 font-mono text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    <tr key={s.id} className="group hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="sticky left-0 z-10 bg-white dark:bg-[#161B22] group-hover:bg-slate-50 dark:group-hover:bg-[#1D2430] border-b border-r border-slate-100 dark:border-slate-800/70 py-2.5 pl-6 pr-4 font-mono text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                         {s.id}
                       </td>
-                      <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 whitespace-nowrap">{s.model || '—'}</td>
-                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.color || '—'}</td>
-                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.type || '—'}</td>
-                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.status || '—'}</td>
-                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.wh || '—'}</td>
-                      <td className="py-2.5 px-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{s.loc}</td>
-                      <td className="py-2.5 px-6 text-slate-600 dark:text-slate-400 whitespace-nowrap text-right">{s.by}</td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {s.loc}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {s.model || '—'}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {s.color || '—'}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {s.type || '—'}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {s.status || '—'}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {s.wh || '—'}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {s.lot || '—'}
+                      </td>
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-slate-500 dark:text-slate-400 max-w-[180px] truncate" title={s.rem}>
+                        {s.rem || '—'}
+                      </td>
+                      {ALL_CHECKLIST_ITEMS.map((item) => {
+                        const val = formatChecklistValue(s.type, s.checks, item);
+                        return (
+                          <td
+                            key={item}
+                            className={`border-b border-slate-100 dark:border-slate-800/70 py-2.5 px-3 text-xs text-center whitespace-nowrap ${
+                              val === 'Yes'
+                                ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                : val === 'No'
+                                  ? 'font-semibold text-red-700 dark:text-red-400'
+                                  : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {val}
+                          </td>
+                        );
+                      })}
+                      <td className="border-b border-slate-100 dark:border-slate-800/70 py-2.5 pl-3 pr-6 text-slate-600 dark:text-slate-400 whitespace-nowrap text-right">
+                        {s.by}
+                      </td>
                     </tr>
                   ))
                 )}

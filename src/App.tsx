@@ -291,6 +291,7 @@ export default function App() {
             <ScanView
               currentUser={currentUser}
               scopedScans={store.scopedScans}
+              refs={store.state.refs}
               effectiveLocationFilter={store.effectiveLocationFilter}
               stickyFields={store.stickyFields}
               catalog={store.state.settings.catalog}

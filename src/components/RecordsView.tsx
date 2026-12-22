@@ -1,18 +1,28 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
   Search,
   ArrowUpDown,
   Download,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Trash2,
   CheckCircle2,
   Clock,
   AlertTriangle,
   RefreshCw,
 } from 'lucide-react';
-import type { LocationCode, ScanRecord, SyncStatus, UserProfile } from '../types';
-import { canExport, canScan } from '../types';
+import {
+  canExport,
+  canScan,
+  formatChecklistValue,
+  getChecklistForType,
+  type LocationCode,
+  type ScanRecord,
+  type SyncStatus,
+  type UserProfile,
+} from '../types';
 import { exportScansToCsv, exportScansToXlsx, formatDateTime } from '../utils/inventory';
 
 interface RecordsViewProps {
@@ -44,6 +54,8 @@ export function RecordsView({
   const [syncFilter, setSyncFilter] = useState<'all' | SyncStatus>('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [checklistFilter, setChecklistFilter] = useState<'all' | 'complete' | 'incomplete' | 'na'>('all');
+  const [expandedVin, setExpandedVin] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>('at');
   const [sortDir, setSortDir] = useState<1 | -1>(-1);
   const [page, setPage] = useState(0);
@@ -51,6 +63,20 @@ export function RecordsView({
 
   const isAdmin = currentUser.role === 'admin';
   const allowExport = canExport(currentUser.role);
+
+  const getChecklistSummary = (row: ScanRecord) => {
+    const items = getChecklistForType(row.type);
+    if (items.length === 0) {
+      return { items, ticked: 0, total: 0, state: 'na' as const };
+    }
+    const ticked = items.filter((item) => row.checks?.[item] === true).length;
+    return {
+      items,
+      ticked,
+      total: items.length,
+      state: ticked === items.length ? ('complete' as const) : ('incomplete' as const),
+    };
+  };
 
   const typeOptions = useMemo(() => {
     const vals = new Set<string>();
@@ -85,8 +111,27 @@ export function RecordsView({
         if (typeFilter !== 'all' && typeFilter !== '__BLANK__' && rowType !== typeFilter) return false;
         if (statusFilter === '__BLANK__' && rowStatus !== '') return false;
         if (statusFilter !== 'all' && statusFilter !== '__BLANK__' && rowStatus !== statusFilter) return false;
+        const summary = getChecklistSummary(row);
+        if (checklistFilter !== 'all' && summary.state !== checklistFilter) return false;
         if (!q) return true;
-        return [row.id, row.model, row.color, row.type, row.status, row.wh, row.lot, row.rem, row.by, row.loc]
+        const checklistSearch = summary.items
+          .map((item) => `${item}:${row.checks?.[item] === true ? 'yes' : 'no'}`)
+          .join(' ');
+        const stateToken = summary.state === 'complete' ? 'complete' : summary.state === 'incomplete' ? 'incomplete' : '';
+        return [
+          row.id,
+          row.model,
+          row.color,
+          row.type,
+          row.status,
+          row.wh,
+          row.lot,
+          row.rem,
+          row.by,
+          row.loc,
+          checklistSearch,
+          stateToken,
+        ]
           .join(' ')
           .toLowerCase()
           .includes(q);
@@ -97,7 +142,7 @@ export function RecordsView({
         if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * sortDir;
         return String(av ?? '').localeCompare(String(bv ?? '')) * sortDir;
       });
-  }, [scopedScans, query, syncFilter, typeFilter, statusFilter, sortKey, sortDir]);
+  }, [scopedScans, query, syncFilter, typeFilter, statusFilter, checklistFilter, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -240,6 +285,21 @@ export function RecordsView({
               {statusOptions.hasBlank && <option value="__BLANK__">(blank)</option>}
             </select>
 
+            <select
+              aria-label="Filter by checklist"
+              value={checklistFilter}
+              onChange={(e) => {
+                setChecklistFilter(e.target.value as 'all' | 'complete' | 'incomplete' | 'na');
+                setPage(0);
+              }}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-800 dark:text-slate-200"
+            >
+              <option value="all">All checklists</option>
+              <option value="complete">Checklist: Complete</option>
+              <option value="incomplete">Checklist: Incomplete</option>
+              <option value="na">Checklist: N/A</option>
+            </select>
+
             <div className="flex items-center gap-1">
               <select
                 aria-label="Sort records by"
@@ -343,6 +403,7 @@ export function RecordsView({
                   Status
                 </button>
               </th>
+              <th className="py-2.5 px-3 whitespace-nowrap">Checklist</th>
               <th className="py-2.5 px-3 whitespace-nowrap">
                 <button type="button" onClick={() => toggleSort('wh')} className="hover:text-slate-900 dark:hover:text-slate-200">
                   Warehouse
@@ -368,7 +429,7 @@ export function RecordsView({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
             {pageRows.length === 0 ? (
               <tr>
-                <td colSpan={isAdmin ? 13 : 12} className="py-12 px-6 text-center">
+                <td colSpan={isAdmin ? 14 : 13} className="py-12 px-6 text-center">
                   <p className="text-sm text-slate-600 dark:text-slate-400">
                     {scopedScans.length === 0
                       ? 'No VIN scans have been recorded yet.'
@@ -386,78 +447,136 @@ export function RecordsView({
                 </td>
               </tr>
             ) : (
-              pageRows.map((row) => (
-                <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
-                  <td className="py-2.5 px-6 font-mono text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                    {row.id}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {row.model || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.color || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.type || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.status || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.wh || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.lot || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400 max-w-[180px] truncate" title={row.rem}>
-                    {row.rem || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.by}
-                  </td>
-                  <td className="py-2.5 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
-                    {formatDateTime(row.at)}
-                  </td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                    {row.loc}
-                  </td>
-                  <td className="py-2.5 px-3 whitespace-nowrap">{renderSyncCell(row)}</td>
-                  {isAdmin && (
-                    <td className="py-2.5 px-6 text-right whitespace-nowrap">
-                      {confirmDeleteVin === row.id ? (
-                        <span className="inline-flex items-center gap-2 text-xs">
+              pageRows.map((row) => {
+                const summary = getChecklistSummary(row);
+                const isExpanded = expandedVin === row.id;
+                return (
+                  <Fragment key={row.id}>
+                    <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
+                      <td className="py-2.5 px-6 font-mono text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                        {row.id}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {row.model || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.color || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.type || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.status || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {summary.total === 0 ? (
+                          <span className="text-slate-400 dark:text-slate-500">-</span>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              onDeleteScan(row.id);
-                              setConfirmDeleteVin(null);
-                            }}
-                            className="font-semibold text-red-700 dark:text-red-400 hover:underline"
+                            onClick={() => setExpandedVin(isExpanded ? null : row.id)}
+                            aria-expanded={isExpanded}
+                            className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums hover:underline ${
+                              summary.state === 'complete'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
                           >
-                            Confirm
+                            <span>
+                              {summary.ticked}/{summary.total}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteVin(null)}
-                            className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                          >
-                            Cancel
-                          </button>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteVin(row.id)}
-                          aria-label={`Delete scan ${row.id}`}
-                          className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.wh || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.lot || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400 max-w-[180px] truncate" title={row.rem}>
+                        {row.rem || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.by}
+                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                        {formatDateTime(row.at)}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        {row.loc}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">{renderSyncCell(row)}</td>
+                      {isAdmin && (
+                        <td className="py-2.5 px-6 text-right whitespace-nowrap">
+                          {confirmDeleteVin === row.id ? (
+                            <span className="inline-flex items-center gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteScan(row.id);
+                                  setConfirmDeleteVin(null);
+                                }}
+                                className="font-semibold text-red-700 dark:text-red-400 hover:underline"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteVin(null)}
+                                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteVin(row.id)}
+                              aria-label={`Delete scan ${row.id}`}
+                              className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
                       )}
-                    </td>
-                  )}
-                </tr>
-              ))
+                    </tr>
+                    {isExpanded && summary.total > 0 && (
+                      <tr className="bg-slate-50/70 dark:bg-[#0D1117]/70">
+                        <td colSpan={isAdmin ? 14 : 13} className="px-6 py-3">
+                          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              {row.type.trim().toUpperCase()} checklist:
+                            </span>
+                            {summary.items.map((item) => {
+                              const val = formatChecklistValue(row.type, row.checks, item);
+                              return (
+                                <span
+                                  key={item}
+                                  className={`inline-flex items-center gap-1 ${
+                                    val === 'Yes'
+                                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <span className="text-slate-700 dark:text-slate-300">{item}:</span>
+                                  <span>{val}</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })
             )}
           </tbody>
         </table>

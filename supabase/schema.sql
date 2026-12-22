@@ -8,6 +8,7 @@ create table if not exists public.vin_scans (
   color text not null default '',
   type text not null default '',
   status text not null default '',
+  checks jsonb not null default '{}'::jsonb,
   wh text not null default '',
   lot text not null default '',
   rem text not null default '',
@@ -16,9 +17,10 @@ create table if not exists public.vin_scans (
   sync text not null default 'synced' check (sync in ('pending', 'synced', 'failed'))
 );
 
--- Idempotent migration for existing databases: add type and status to vin_scans
+-- Idempotent migration for existing databases: add type, status, and checks to vin_scans
 alter table public.vin_scans add column if not exists type text not null default '';
 alter table public.vin_scans add column if not exists status text not null default '';
+alter table public.vin_scans add column if not exists checks jsonb not null default '{}'::jsonb;
 
 create index if not exists idx_vin_scans_loc on public.vin_scans (loc);
 create index if not exists idx_vin_scans_at on public.vin_scans (at desc);

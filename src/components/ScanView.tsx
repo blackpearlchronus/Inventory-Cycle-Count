@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Camera,
   CameraOff,
@@ -8,14 +8,18 @@ import {
   CornerDownLeft,
   Trash2,
 } from 'lucide-react';
-import type {
-  LocationCode,
-  ScanRecord,
-  StickyScanFields,
-  UnitCatalog,
-  UserProfile,
+import {
+  canScan,
+  getChecklistForType,
+  LOCATIONS,
+  normalizeChecklistType,
+  type LocationCode,
+  type RefRecord,
+  type ScanRecord,
+  type StickyScanFields,
+  type UnitCatalog,
+  type UserProfile,
 } from '../types';
-import { canScan, LOCATIONS } from '../types';
 import type { AddScanInput, AddScanResult } from '../hooks/useInventoryStore';
 import { formatDateTime, normalizeVin } from '../utils/inventory';
 import { playScanFeedback } from '../utils/vinScanner';
@@ -34,6 +38,7 @@ function loadAutoRecord(): boolean {
 interface ScanViewProps {
   currentUser: UserProfile;
   scopedScans: ScanRecord[];
+  refs: RefRecord[];
   effectiveLocationFilter: LocationCode | '';
   stickyFields: StickyScanFields;
   catalog: UnitCatalog;
@@ -50,6 +55,7 @@ type Feedback =
 export function ScanView({
   currentUser,
   scopedScans,
+  refs,
   effectiveLocationFilter,
   stickyFields,
   catalog,
@@ -59,6 +65,7 @@ export function ScanView({
 }: ScanViewProps) {
   const [vin, setVin] = useState('');
   const [rem, setRem] = useState('');
+  const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [autoRecord, setAutoRecord] = useState<boolean>(loadAutoRecord);
@@ -66,8 +73,15 @@ export function ScanView({
   const [customColorMode, setCustomColorMode] = useState(false);
   const [customTypeMode, setCustomTypeMode] = useState(false);
   const [customStatusMode, setCustomStatusMode] = useState(false);
+  const [modelSource, setModelSource] = useState<'auto' | 'manual' | null>(null);
+  const [colorSource, setColorSource] = useState<'auto' | 'manual' | null>(null);
 
   const vinInputRef = useRef<HTMLInputElement>(null);
+  const manualModelEditedRef = useRef(false);
+  const manualColorEditedRef = useRef(false);
+  const lastChecklistKeyRef = useRef<ReturnType<typeof normalizeChecklistType>>(
+    normalizeChecklistType(stickyFields.type),
+  );
 
   const isAdmin = currentUser.role === 'admin';
   const allowScan = canScan(currentUser.role);
@@ -77,13 +91,75 @@ export function ScanView({
 
   const missingAssignedLoc = !isAdmin && !currentUser.loc;
 
+  // Build O(1) lookup map once per location instead of scanning refs on every keystroke
+  const refLookupMap = useMemo(() => {
+    const map = new Map<string, { model: string; color: string }>();
+    if (!resolvedLocation) return map;
+    for (const r of refs) {
+      if (r.loc === resolvedLocation) {
+        map.set(normalizeVin(r.id), { model: r.model, color: r.color });
+      }
+    }
+    return map;
+  }, [refs, resolvedLocation]);
+
+  const checklistTypeKey = normalizeChecklistType(stickyFields.type);
+  const activeChecklist = useMemo(
+    () => getChecklistForType(stickyFields.type),
+    [stickyFields.type],
+  );
+
+  // Clear old ticks whenever switching between SKD, CBU, or another type
+  useEffect(() => {
+    if (lastChecklistKeyRef.current !== checklistTypeKey) {
+      lastChecklistKeyRef.current = checklistTypeKey;
+      setChecks({});
+    }
+  }, [checklistTypeKey]);
+
+  const applyRefLookup = (rawVin: string) => {
+    const norm = normalizeVin(rawVin);
+    if (!norm || !resolvedLocation) return;
+    const match = refLookupMap.get(norm);
+    if (!match) return;
+
+    const patch: Partial<StickyScanFields> = {};
+    if (!manualModelEditedRef.current && match.model) {
+      patch.model = match.model;
+      setModelSource('auto');
+      if (!catalog.models.includes(match.model)) {
+        setCustomModelMode(false);
+      }
+    }
+    if (!manualColorEditedRef.current && match.color) {
+      patch.color = match.color;
+      setColorSource('auto');
+      if (!catalog.colors.includes(match.color)) {
+        setCustomColorMode(false);
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      onStickyChange(patch);
+    }
+  };
+
+  // Re-run lookup whenever VIN or location reference map changes
+  useEffect(() => {
+    if (!vin.trim()) return;
+    applyRefLookup(vin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vin, refLookupMap]);
+
+  const modelIsCustom = Boolean(stickyFields.model) && !catalog.models.includes(stickyFields.model);
+  const colorIsCustom = Boolean(stickyFields.color) && !catalog.colors.includes(stickyFields.color);
+
   const modelOptions =
-    stickyFields.model && !catalog.models.includes(stickyFields.model) && !customModelMode
+    modelIsCustom && !customModelMode
       ? [stickyFields.model, ...catalog.models]
       : catalog.models;
 
   const colorOptions =
-    stickyFields.color && !catalog.colors.includes(stickyFields.color) && !customColorMode
+    colorIsCustom && !customColorMode
       ? [stickyFields.color, ...catalog.colors]
       : catalog.colors;
 
@@ -116,7 +192,11 @@ export function ScanView({
     }
   };
 
-  const recordVin = (rawVin: string, sourceDetail?: string) => {
+  const recordVin = (
+    rawVin: string,
+    sourceDetail?: string,
+    override?: { model?: string; color?: string },
+  ) => {
     if (!allowScan || missingAssignedLoc) return;
 
     const normalized = normalizeVin(rawVin);
@@ -130,13 +210,19 @@ export function ScanView({
       return;
     }
 
+    const finalChecks: Record<string, boolean> = {};
+    for (const item of activeChecklist) {
+      finalChecks[item] = checks[item] === true;
+    }
+
     const res = onAddScan({
       vin: normalized,
       loc: resolvedLocation,
-      model: stickyFields.model,
-      color: stickyFields.color,
+      model: override?.model ?? stickyFields.model,
+      color: override?.color ?? stickyFields.color,
       type: stickyFields.type,
       status: stickyFields.status,
+      checks: finalChecks,
       wh: stickyFields.wh,
       lot: stickyFields.lot,
       rem,
@@ -144,11 +230,13 @@ export function ScanView({
 
     if (res.ok) {
       playScanFeedback('ok');
+      const checkedCount = activeChecklist.filter((item) => finalChecks[item]).length;
       const details = [
         res.record.loc,
         res.record.model,
         res.record.type,
         res.record.status,
+        activeChecklist.length > 0 ? `Checklist ${checkedCount}/${activeChecklist.length}` : undefined,
         res.record.wh,
         sourceDetail,
       ].filter(Boolean);
@@ -159,6 +247,7 @@ export function ScanView({
       });
       setVin('');
       setRem('');
+      setChecks({});
     } else if (res.reason === 'duplicate') {
       playScanFeedback('bad');
       setFeedback({
@@ -199,8 +288,29 @@ export function ScanView({
     ].filter(Boolean);
     const metaLabel = labelParts.join(' · ');
 
+    const refMatch = refLookupMap.get(normalizeVin(detectedVin));
+    const resolvedModel =
+      !manualModelEditedRef.current && refMatch?.model ? refMatch.model : stickyFields.model;
+    const resolvedColor =
+      !manualColorEditedRef.current && refMatch?.color ? refMatch.color : stickyFields.color;
+
+    if (refMatch) {
+      const patch: Partial<StickyScanFields> = {};
+      if (!manualModelEditedRef.current && refMatch.model) {
+        patch.model = refMatch.model;
+        setModelSource('auto');
+      }
+      if (!manualColorEditedRef.current && refMatch.color) {
+        patch.color = refMatch.color;
+        setColorSource('auto');
+      }
+      if (Object.keys(patch).length > 0) {
+        onStickyChange(patch);
+      }
+    }
+
     if (autoRecord && resolvedLocation) {
-      recordVin(detectedVin, metaLabel);
+      recordVin(detectedVin, metaLabel, { model: resolvedModel, color: resolvedColor });
       return;
     }
 
@@ -216,6 +326,11 @@ export function ScanView({
   };
 
   const clearStickyDetails = () => {
+    manualModelEditedRef.current = false;
+    manualColorEditedRef.current = false;
+    setModelSource(null);
+    setColorSource(null);
+    setChecks({});
     onStickyChange({
       model: '',
       color: '',
@@ -309,6 +424,8 @@ export function ScanView({
                   id="scan-model"
                   value={stickyFields.model}
                   onChange={(e) => {
+                    manualModelEditedRef.current = true;
+                    setModelSource('manual');
                     if (e.target.value === '__CUSTOM__') {
                       setCustomModelMode(true);
                       onStickyChange({ model: '' });
@@ -322,7 +439,7 @@ export function ScanView({
                   <option value="">Select model…</option>
                   {modelOptions.map((m) => (
                     <option key={m} value={m}>
-                      {m}
+                      {m}{!catalog.models.includes(m) ? ' (custom)' : ''}
                     </option>
                   ))}
                   <option value="__CUSTOM__">Other (type custom)…</option>
@@ -333,7 +450,11 @@ export function ScanView({
                     id="scan-model"
                     type="text"
                     value={stickyFields.model}
-                    onChange={(e) => onStickyChange({ model: e.target.value })}
+                    onChange={(e) => {
+                      manualModelEditedRef.current = true;
+                      setModelSource('manual');
+                      onStickyChange({ model: e.target.value });
+                    }}
                     disabled={!allowScan || missingAssignedLoc}
                     placeholder={catalog.models.length === 0 ? 'Type model' : 'Custom model'}
                     className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 disabled:opacity-60 ${
@@ -351,6 +472,16 @@ export function ScanView({
                   )}
                 </div>
               )}
+              {modelSource === 'auto' && (
+                <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Auto-filled from reference file{modelIsCustom ? ' (custom)' : ''}
+                </p>
+              )}
+              {modelSource === 'manual' && (
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Edited manually
+                </p>
+              )}
             </div>
 
             <div>
@@ -362,6 +493,8 @@ export function ScanView({
                   id="scan-color"
                   value={stickyFields.color}
                   onChange={(e) => {
+                    manualColorEditedRef.current = true;
+                    setColorSource('manual');
                     if (e.target.value === '__CUSTOM__') {
                       setCustomColorMode(true);
                       onStickyChange({ color: '' });
@@ -375,7 +508,7 @@ export function ScanView({
                   <option value="">Select color…</option>
                   {colorOptions.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {c}{!catalog.colors.includes(c) ? ' (custom)' : ''}
                     </option>
                   ))}
                   <option value="__CUSTOM__">Other (type custom)…</option>
@@ -386,7 +519,11 @@ export function ScanView({
                     id="scan-color"
                     type="text"
                     value={stickyFields.color}
-                    onChange={(e) => onStickyChange({ color: e.target.value })}
+                    onChange={(e) => {
+                      manualColorEditedRef.current = true;
+                      setColorSource('manual');
+                      onStickyChange({ color: e.target.value });
+                    }}
                     disabled={!allowScan || missingAssignedLoc}
                     placeholder={catalog.colors.length === 0 ? 'Type color' : 'Custom color'}
                     className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 disabled:opacity-60 ${
@@ -403,6 +540,16 @@ export function ScanView({
                     </button>
                   )}
                 </div>
+              )}
+              {colorSource === 'auto' && (
+                <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Auto-filled from reference file{colorIsCustom ? ' (custom)' : ''}
+                </p>
+              )}
+              {colorSource === 'manual' && (
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Edited manually
+                </p>
               )}
             </div>
 
@@ -543,6 +690,54 @@ export function ScanView({
             </div>
           </div>
 
+          {activeChecklist.length > 0 && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#0D1117] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {checklistTypeKey} Checklist{' '}
+                  <span className="font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                    ({activeChecklist.filter((i) => checks[i] === true).length}/{activeChecklist.length} ticked)
+                  </span>
+                </div>
+                {Object.values(checks).some(Boolean) && (
+                  <button
+                    type="button"
+                    onClick={() => setChecks({})}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  >
+                    Clear ticks
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {activeChecklist.map((item) => {
+                  const checked = checks[item] === true;
+                  return (
+                    <label
+                      key={item}
+                      className={`flex items-center gap-3 min-h-[48px] px-3.5 py-2.5 rounded-lg border text-sm font-medium cursor-pointer select-none transition-colors ${
+                        checked
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 dark:border-blue-500 text-blue-900 dark:text-blue-200'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B22] text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                      } ${!allowScan || missingAssignedLoc ? 'opacity-60 pointer-events-none' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!allowScan || missingAssignedLoc}
+                        onChange={(e) =>
+                          setChecks((prev) => ({ ...prev, [item]: e.target.checked }))
+                        }
+                        className="w-5 h-5 accent-blue-700 dark:accent-blue-500 rounded shrink-0 cursor-pointer"
+                      />
+                      <span className="leading-tight">{item}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
             <div className="flex-1">
               <label htmlFor="scan-rem" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -573,7 +768,7 @@ export function ScanView({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500 dark:text-slate-400">
             <span>
-              Model, color, type, status, warehouse, and lot stay filled between scans. Only VIN and remarks clear.
+              Model, color, type, status, warehouse, and lot stay filled between scans. VIN, remarks, and checklist ticks clear.
               {isAdmin && hasEmptyCatalogList && onOpenCatalog && (
                 <>
                   {' '}

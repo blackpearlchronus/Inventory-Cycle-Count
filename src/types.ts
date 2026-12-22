@@ -26,12 +26,62 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   viewer: 'Viewer',
 };
 
+export const CHECKLIST_BY_TYPE = {
+  SKD: [
+    'O2 Sensor',
+    'Stepper Motor',
+    'Windshield Set',
+    'Small Box',
+    'Medium Box',
+    'Large Box',
+  ],
+  CBU: [
+    'Side Mirror',
+    'Tools',
+    'Battery',
+    'Key',
+    'Matting',
+    'Wheel (Spare)',
+    'Manual',
+    'Remote',
+  ],
+} as const;
+
+export type ChecklistTypeKey = keyof typeof CHECKLIST_BY_TYPE;
+
+export const ALL_CHECKLIST_ITEMS: readonly string[] = [
+  ...CHECKLIST_BY_TYPE.SKD,
+  ...CHECKLIST_BY_TYPE.CBU,
+];
+
+export function normalizeChecklistType(type: string | undefined | null): ChecklistTypeKey | null {
+  const clean = String(type ?? '').trim().toUpperCase();
+  if (clean === 'SKD' || clean === 'CBU') return clean;
+  return null;
+}
+
+export function getChecklistForType(type: string | undefined | null): readonly string[] {
+  const key = normalizeChecklistType(type);
+  return key ? CHECKLIST_BY_TYPE[key] : [];
+}
+
+export function formatChecklistValue(
+  type: string | undefined | null,
+  checks: Record<string, boolean> | undefined | null,
+  item: string,
+): 'Yes' | 'No' | '-' {
+  const items = getChecklistForType(type);
+  if (!items.includes(item)) return '-';
+  return checks?.[item] === true ? 'Yes' : 'No';
+}
+
 export interface ScanRecord {
   id: string; // normalized VIN
   model: string;
   color: string;
   type: string;
   status: string;
+  checks: Record<string, boolean>;
   wh: string;
   lot: string;
   rem: string;

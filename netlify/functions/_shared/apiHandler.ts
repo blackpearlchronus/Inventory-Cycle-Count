@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { getChecklistForType, normalizeChecklistType } from '../../../src/types';
 
 const LOCATIONS = ['ALABANG', 'CDO', 'DAVAO', 'CEBU', 'PAGADIAN'] as const;
 const ROLES = ['admin', 'encoder', 'viewer'] as const;
@@ -47,6 +48,7 @@ interface ScanRow {
   color: string;
   type: string;
   status: string;
+  checks: Record<string, boolean>;
   wh: string;
   lot: string;
   rem: string;
@@ -97,6 +99,7 @@ interface UnitCatalog {
 
 const MAX_FIELD_LENGTH = 120;
 const MAX_CATALOG_ITEMS = 500;
+const MAX_CHECKS_BYTES = 4096;
 
 export interface ApiResult {
   status: number;
@@ -408,6 +411,59 @@ function validateOptionalString(
     return { ok: false, message: `${label} must be at most ${maxLen} characters.` };
   }
   return { ok: true, value: trimmed };
+}
+
+function sanitizeChecksForType(raw: unknown, type: string): Record<string, boolean> {
+  const allowed = getChecklistForType(type);
+  if (allowed.length === 0 || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, boolean> = {};
+  for (const item of allowed) {
+    if (typeof obj[item] === 'boolean') {
+      out[item] = obj[item];
+    }
+  }
+  return out;
+}
+
+function validateChecksForType(
+  raw: unknown,
+  type: string,
+): { ok: true; value: Record<string, boolean> } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: {} };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'Checklist checks must be an object.' };
+  }
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(raw);
+  } catch {
+    return { ok: false, message: 'Invalid checklist payload.' };
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_CHECKS_BYTES) {
+    return { ok: false, message: 'Checklist payload exceeds the maximum allowed size.' };
+  }
+  const allowed = getChecklistForType(type);
+  const allowedSet = new Set(allowed);
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > 32) {
+    return { ok: false, message: 'Checklist payload contains too many entries.' };
+  }
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of entries) {
+    if (!allowedSet.has(k)) {
+      return { ok: false, message: `Checklist item "${str(k, 60)}" is not valid for type "${type || 'none'}".` };
+    }
+    if (typeof v !== 'boolean') {
+      return { ok: false, message: `Checklist value for "${k}" must be a boolean.` };
+    }
+    out[k] = v;
+  }
+  return { ok: true, value: out };
 }
 
 function normalizeCatalog(raw: unknown): UnitCatalog {
@@ -755,6 +811,7 @@ export async function handleApiRequest(
         color: row.color ?? '',
         type: row.type ?? '',
         status: row.status ?? '',
+        checks: sanitizeChecksForType(row.checks, row.type ?? ''),
         wh: row.wh ?? '',
         lot: row.lot ?? '',
         rem: row.rem ?? '',
@@ -844,6 +901,10 @@ export async function handleApiRequest(
         if (!statusCheck.ok) {
           return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
         }
+        const checksCheck = validateChecksForType(r.checks, typeCheck.value);
+        if (!checksCheck.ok) {
+          return { status: 400, body: { ok: false, code: 'invalid', message: checksCheck.message } };
+        }
         seenScans.add(id);
         scans.push({
           id,
@@ -852,6 +913,7 @@ export async function handleApiRequest(
           color: str(r.color, MAX_FIELD_LENGTH),
           type: typeCheck.value,
           status: statusCheck.value,
+          checks: checksCheck.value,
           wh: str(r.wh, MAX_FIELD_LENGTH),
           lot: str(r.lot, MAX_FIELD_LENGTH),
           rem: str(r.rem, 500),
@@ -1029,6 +1091,10 @@ export async function handleApiRequest(
       if (!statusCheck.ok) {
         return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
       }
+      const checksCheck = validateChecksForType(r.checks, typeCheck.value);
+      if (!checksCheck.ok) {
+        return { status: 400, body: { ok: false, code: 'invalid', message: checksCheck.message } };
+      }
 
       const row: ScanRow = {
         id,
@@ -1037,6 +1103,7 @@ export async function handleApiRequest(
         color: str(r.color, MAX_FIELD_LENGTH),
         type: typeCheck.value,
         status: statusCheck.value,
+        checks: checksCheck.value,
         wh: str(r.wh, MAX_FIELD_LENGTH),
         lot: str(r.lot, MAX_FIELD_LENGTH),
         rem: str(r.rem, 500),
@@ -1089,11 +1156,11 @@ export async function handleApiRequest(
         const auth = await requireAdmin(client, authHeader);
         if ('result' in auth) return auth.result;
 
-        const patch = (body ?? {}) as { sync?: unknown; type?: unknown; status?: unknown };
+        const patch = (body ?? {}) as { sync?: unknown; type?: unknown; status?: unknown; checks?: unknown };
         if (!vin) {
           return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid VIN required.' } };
         }
-        const updateData: Partial<Pick<ScanRow, 'sync' | 'type' | 'status'>> = {};
+        const updateData: Partial<Pick<ScanRow, 'sync' | 'type' | 'status' | 'checks'>> = {};
         if (patch.sync !== undefined) {
           if (!isSyncStatus(patch.sync)) {
             return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid sync status required.' } };
@@ -1113,6 +1180,36 @@ export async function handleApiRequest(
             return { status: 400, body: { ok: false, code: 'invalid', message: statusCheck.message } };
           }
           updateData.status = statusCheck.value;
+        }
+        if (patch.checks !== undefined || patch.type !== undefined) {
+          let effectiveType = updateData.type;
+          let existingType: string | undefined;
+          if (effectiveType === undefined || patch.checks === undefined) {
+            const existingRes = await client
+              .from('vin_scans')
+              .select('type')
+              .eq('id', vin)
+              .maybeSingle();
+            if (existingRes.error) throw existingRes.error;
+            if (!existingRes.data) {
+              return { status: 404, body: { ok: false, code: 'not_found', message: 'Scan record not found.' } };
+            }
+            existingType = typeof existingRes.data.type === 'string' ? existingRes.data.type : '';
+            if (effectiveType === undefined) effectiveType = existingType;
+          }
+          if (patch.checks !== undefined) {
+            const checksCheck = validateChecksForType(patch.checks, effectiveType);
+            if (!checksCheck.ok) {
+              return { status: 400, body: { ok: false, code: 'invalid', message: checksCheck.message } };
+            }
+            updateData.checks = checksCheck.value;
+          } else if (
+            existingType !== undefined &&
+            normalizeChecklistType(existingType) !== normalizeChecklistType(effectiveType)
+          ) {
+            // Clear old checks if switching between SKD, CBU, or another type
+            updateData.checks = {};
+          }
         }
         if (Object.keys(updateData).length === 0) {
           return { status: 400, body: { ok: false, code: 'invalid', message: 'Valid update field required.' } };
