@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, ArrowRight, AlertCircle, ShieldCheck, Wifi, WifiOff, Loader2 } from 'lucide-react';
 import type { ConnectionState, SupabaseStatus, UserProfile } from '../types';
 import { ROLE_LABELS } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
   users: UserProfile[];
@@ -243,6 +244,10 @@ export function LoginView({
             ? 'Supabase is not configured. Records and accounts are stored locally in this browser.'
             : 'Sessions last for a 12-hour shift and persist across refreshes in this browser tab.'}
         </p>
+
+        <div className="mt-4 max-w-[220px] mx-auto">
+          <PWAInstallButton />
+        </div>
       </div>
     </div>
   );

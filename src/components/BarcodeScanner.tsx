@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
-import { Flashlight, FlashlightOff, X, ZoomIn } from 'lucide-react';
+import { Flashlight, FlashlightOff, Loader2, X, ZoomIn } from 'lucide-react';
 import {
   cleanScannedVin,
   isStandardVin,
@@ -77,6 +77,7 @@ export function BarcodeScanner({
   const [zoomValue, setZoomValue] = useState(1);
   const [candidate, setCandidate] = useState('');
   const [engineLabel, setEngineLabel] = useState<'native' | 'zxing' | ''>('');
+  const [cameraReady, setCameraReady] = useState(false);
 
   useEffect(() => {
     onDetectedRef.current = onDetected;
@@ -84,6 +85,26 @@ export function BarcodeScanner({
     onCloseRef.current = onClose;
     autoRecordRef.current = autoRecord;
   }, [onDetected, onError, onClose, autoRecord]);
+
+  useEffect(() => {
+    if (!active) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;
@@ -116,6 +137,7 @@ export function BarcodeScanner({
       setZoomRange(null);
       setCandidate('');
       setEngineLabel('');
+      setCameraReady(false);
     };
 
     const handleRawCode = (raw: string, format?: string): boolean => {
@@ -221,6 +243,7 @@ export function BarcodeScanner({
         await video.play();
 
         if (cancelled || activeRunRef.current !== runId) return;
+        setCameraReady(true);
 
         // Try native hardware-accelerated BarcodeDetector first
         const NativeCtor = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor }).BarcodeDetector;
@@ -342,101 +365,134 @@ export function BarcodeScanner({
   if (!active) return null;
 
   return (
-    <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-950">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-900 border-b border-slate-800 text-xs text-slate-200">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="font-medium whitespace-nowrap">
-            Align barcode inside the frame
-          </span>
-          {engineLabel && (
-            <span className="text-slate-400 whitespace-nowrap">
-              {engineLabel === 'native' ? 'Fast native scan' : 'Universal scan'}
-            </span>
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-6 bg-slate-950/75 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="barcode-scanner-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl rounded-2xl border border-slate-700/80 overflow-hidden bg-slate-950 shadow-2xl flex flex-col max-h-[92vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-900 border-b border-slate-800 text-xs text-slate-200 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <h2 id="barcode-scanner-title" className="text-sm font-semibold text-white whitespace-nowrap">
+              Scan VIN Barcode
+            </h2>
+            {engineLabel && (
+              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">
+                {engineLabel === 'native' ? 'Fast native scan' : 'Universal scan'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer whitespace-nowrap select-none">
+              <input
+                type="checkbox"
+                checked={autoRecord}
+                onChange={(e) => onAutoRecordChange(e.target.checked)}
+                className="w-4 h-4 accent-blue-500 rounded"
+              />
+              <span>Auto-record</span>
+            </label>
+
+            {torchSupported && (
+              <button
+                type="button"
+                onClick={toggleTorch}
+                aria-label={torchOn ? 'Turn flashlight off' : 'Turn flashlight on'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                  torchOn
+                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                {torchOn ? <FlashlightOff className="w-3.5 h-3.5" /> : <Flashlight className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{torchOn ? 'Light on' : 'Light'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close camera scanner"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="relative w-full aspect-[4/3] sm:aspect-[16/9] max-h-[65vh] bg-black overflow-hidden">
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className="w-full h-full object-cover"
+          />
+          <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
+
+          {!cameraReady && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/90 text-slate-300 text-xs">
+              <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
+              <span>Starting camera…</span>
+            </div>
+          )}
+
+          {/* Subtle dim mask around the center crop zone matching drawCenterRoi (90% x 42%) */}
+          {cameraReady && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div className="relative w-[90%] h-[42%] rounded-lg ring-[9999px] ring-black/45 border border-white/70">
+                <span className="absolute -top-px -left-px w-6 h-6 border-t-2 border-l-2 border-blue-400 rounded-tl-md" />
+                <span className="absolute -top-px -right-px w-6 h-6 border-t-2 border-r-2 border-blue-400 rounded-tr-md" />
+                <span className="absolute -bottom-px -left-px w-6 h-6 border-b-2 border-l-2 border-blue-400 rounded-bl-md" />
+                <span className="absolute -bottom-px -right-px w-6 h-6 border-b-2 border-r-2 border-blue-400 rounded-br-md" />
+                <div className="absolute left-3 right-3 top-1/2 -translate-y-1/2 h-px bg-blue-400/75" />
+              </div>
+            </div>
+          )}
+
+          {candidate && (
+            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-black/80 text-white font-mono text-xs tracking-wider whitespace-nowrap">
+              Verifying: {candidate}
+            </div>
           )}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer whitespace-nowrap">
+        {zoomRange && (
+          <div className="flex items-center gap-3 px-4 py-2.5 bg-slate-900 border-t border-slate-800 text-xs text-slate-300 shrink-0">
+            <ZoomIn className="w-4 h-4 text-slate-400 shrink-0" />
             <input
-              type="checkbox"
-              checked={autoRecord}
-              onChange={(e) => onAutoRecordChange(e.target.checked)}
-              className="w-3.5 h-3.5 accent-blue-500 rounded"
+              type="range"
+              aria-label="Camera zoom"
+              min={zoomRange.min}
+              max={zoomRange.max}
+              step={zoomRange.step}
+              value={zoomValue}
+              onChange={(e) => handleZoomChange(Number(e.target.value))}
+              className="flex-1 accent-blue-500"
             />
-            <span>Auto-record</span>
-          </label>
+            <span className="font-mono tabular-nums w-9 text-right">{zoomValue.toFixed(1)}x</span>
+          </div>
+        )}
 
-          {torchSupported && (
-            <button
-              type="button"
-              onClick={toggleTorch}
-              aria-label={torchOn ? 'Turn flashlight off' : 'Turn flashlight on'}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs transition-colors ${
-                torchOn
-                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                  : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              {torchOn ? <FlashlightOff className="w-3.5 h-3.5" /> : <Flashlight className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{torchOn ? 'Light on' : 'Light'}</span>
-            </button>
-          )}
-
+        <div className="flex items-center justify-between gap-3 px-4 py-3 bg-slate-900 border-t border-slate-800 text-xs shrink-0">
+          <span className="text-slate-400">
+            Align barcode inside the blue frame
+          </span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close camera scanner"
-            className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+            className="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 font-medium transition-colors whitespace-nowrap"
           >
-            <X className="w-4 h-4" />
+            Cancel
           </button>
         </div>
       </div>
-
-      <div className="relative w-full aspect-[16/9] max-h-80 bg-black overflow-hidden">
-        <video
-          ref={videoRef}
-          playsInline
-          muted
-          autoPlay
-          className="w-full h-full object-cover"
-        />
-        <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
-
-        {/* Subtle dim mask around the center crop zone matching drawCenterRoi (90% x 42%) */}
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="relative w-[90%] h-[42%] rounded-lg ring-[9999px] ring-black/45 border border-white/70">
-            <span className="absolute -top-px -left-px w-5 h-5 border-t-2 border-l-2 border-blue-400 rounded-tl-md" />
-            <span className="absolute -top-px -right-px w-5 h-5 border-t-2 border-r-2 border-blue-400 rounded-tr-md" />
-            <span className="absolute -bottom-px -left-px w-5 h-5 border-b-2 border-l-2 border-blue-400 rounded-bl-md" />
-            <span className="absolute -bottom-px -right-px w-5 h-5 border-b-2 border-r-2 border-blue-400 rounded-br-md" />
-            <div className="absolute left-3 right-3 top-1/2 -translate-y-1/2 h-px bg-blue-400/75" />
-          </div>
-        </div>
-
-        {candidate && (
-          <div className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded bg-black/75 text-white font-mono text-xs tracking-wider whitespace-nowrap">
-            Verifying: {candidate}
-          </div>
-        )}
-      </div>
-
-      {zoomRange && (
-        <div className="flex items-center gap-3 px-3.5 py-2 bg-slate-900 border-t border-slate-800 text-xs text-slate-300">
-          <ZoomIn className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          <input
-            type="range"
-            aria-label="Camera zoom"
-            min={zoomRange.min}
-            max={zoomRange.max}
-            step={zoomRange.step}
-            value={zoomValue}
-            onChange={(e) => handleZoomChange(Number(e.target.value))}
-            className="flex-1 accent-blue-500"
-          />
-          <span className="font-mono tabular-nums w-9 text-right">{zoomValue.toFixed(1)}x</span>
-        </div>
-      )}
     </div>
   );
 }

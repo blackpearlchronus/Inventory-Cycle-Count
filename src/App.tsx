@@ -35,6 +35,7 @@ import { RecordsView } from './components/RecordsView';
 import { MatchView } from './components/MatchView';
 import { DashboardView } from './components/DashboardView';
 import { UsersView } from './components/UsersView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 const TAB_ICONS: Record<TabId, ComponentType<{ className?: string }>> = {
   scan: ScanLine,
@@ -183,6 +184,8 @@ export default function App() {
             {isAdmin ? (currentUser.loc ? `All locations · ${currentUser.loc}` : 'All locations') : (currentUser.loc || 'No location')}
           </div>
         </div>
+
+        <PWAInstallButton />
 
         <div className="flex items-center gap-2">
           <button
