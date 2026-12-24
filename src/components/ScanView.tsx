@@ -22,7 +22,7 @@ import {
 } from '../types';
 import type { AddScanInput, AddScanResult } from '../hooks/useInventoryStore';
 import { formatDateTime, normalizeVin } from '../utils/inventory';
-import { playScanFeedback } from '../utils/vinScanner';
+import { playScanFeedback, unlockScanAudio } from '../utils/vinScanner';
 import { BarcodeScanner } from './BarcodeScanner';
 
 const AUTO_RECORD_KEY = 'vin-cycle-count-autorecord-v1';
@@ -274,6 +274,9 @@ export function ScanView({
 
   const toggleCamera = () => {
     if (!allowScan || missingAssignedLoc) return;
+    if (!cameraActive) {
+      unlockScanAudio();
+    }
     setCameraActive((prev) => !prev);
   };
 
